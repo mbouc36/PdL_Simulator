@@ -6,6 +6,8 @@ from pathlib import Path
 from scipy.optimize import least_squares
 import cv2
 import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 
 CAMERA_INDEX = 0
 WIDTH, HEIGHT, FPS = 1280, 720, 30
@@ -130,6 +132,93 @@ def fit_mode(xyz, uv, K0, D0, r0, t0, w, h, mode):
                 jacobian_condition=cond, active_bounds=np.flatnonzero(opt.active_mask).tolist())
 
 
+
+class PosePlot:
+    """Interactive WRF plot; camera axes are columns of R.T, not R."""
+    def __init__(self, xyz, names, r0, t0):
+        self.xyz, self.names = xyz, names
+        self.r0, self.t0 = r0, t0
+        plt.ion()
+        self.fig = plt.figure(figsize=(10, 8))
+        self.ax = self.fig.add_subplot(111, projection='3d')
+        self.fig.subplots_adjust(bottom=.23, top=.88)
+        self.update({}, None)
+        plt.show(block=False)
+
+    def update(self, results, selected):
+        ax = self.ax
+        elev, azim = ax.elev, ax.azim
+        ax.clear()
+        ax.view_init(elev=elev, azim=azim)
+        xyz = self.xyz
+        ax.scatter(*xyz.T, color='black', s=20)
+        for name, point in zip(self.names, xyz):
+            ax.text(*point, name, fontsize=7)
+        # Reference surface only: regular peg centres lie on a common Z plane.
+        regular = xyz[2:]
+        xx, yy = np.meshgrid([regular[:,0].min(), regular[:,0].max()],
+                             [regular[:,1].min(), regular[:,1].max()])
+        ax.plot_surface(xx, yy, np.full_like(xx, regular[:,2].mean()),
+                        color='gray', alpha=.13, shade=False)
+        extents = [xyz, np.zeros((1,3))]
+        def axes(C, basis, length, style, alpha):
+            for i, color in enumerate(('red','green','blue')):
+                end = C + length*basis[:,i]
+                ax.plot(*np.vstack([C,end]).T, color=color, linestyle=style,
+                        alpha=alpha, linewidth=2)
+                ax.text(*end, 'XYZ'[i], color=color, fontsize=8, alpha=alpha)
+                extents.append(end[None,:])
+        axes(np.zeros(3), np.eye(3), 18, '-', 1)
+        ax.text(0,0,0,'WRF', fontsize=9)
+        poses = [('Nominal', self.r0, self.t0, 'gray', 'o', ':')]
+        colors = ('#e69f00','#009e73','#cc79a7')
+        markers = ('s','^','D')
+        styles = ('--','-.','-')
+        for i, mode in enumerate(MODES):
+            if mode in results:
+                f = results[mode]
+                poses.append((f'{i+1}: {mode}', f['r'], f['t'], colors[i], markers[i], styles[i]))
+        handles = []
+        # Draw every pose at its true location; coincident centres are intentional.
+        for label, r, t, color, marker, style in poses:
+            R = cv2.Rodrigues(r)[0]
+            C = (-R.T @ t).ravel()
+            active = selected is not None and label.endswith(selected) and label != 'Nominal'
+            ax.scatter(*C, color=color, marker=marker, s=85 if active else 48,
+                       depthshade=False, facecolors='none' if label=='Nominal' else color)
+            axes(C, R.T, 24, style, 1 if active else .65)
+            end = C + 65*R.T[:,2]
+            ax.plot(*np.vstack([C,end]).T, color=color, linestyle=style, alpha=.7)
+            extents.extend([C[None,:],end[None,:]])
+            handles.append(Line2D([0],[0], color=color, marker=marker, linestyle=style, label=label))
+        ax.legend(handles=handles, loc='upper left', fontsize=8)
+        points = np.vstack(extents)
+        mid = (points.max(0)+points.min(0))/2
+        half = max(np.ptp(points,axis=0))/2+8
+        ax.set_xlim(mid[0]-half,mid[0]+half)
+        ax.set_ylim(mid[1]-half,mid[1]+half)
+        ax.set_zlim(mid[2]-half,mid[2]+half)
+        ax.set_box_aspect((1,1,1))
+        ax.set(xlabel='WRF X (mm)', ylabel='WRF Y (mm)', zlabel='WRF Z (mm)',
+               title='Camera poses and peg centres | selected: '+str(selected or 'nominal'))
+        for artist in list(self.fig.texts): artist.remove()
+        lines = ['Camera axes: X red, Y green, Z blue (forward); long coloured line = optical axis.',
+                 'Gray surface = regular peg-centre footprint, not measured board edges.',
+                 'Nominal and fixed-position centres coincide; overlapping axes are expected.']
+        for i, mode in enumerate(MODES):
+            if mode in results:
+                f=results[mode]; R=cv2.Rodrigues(f['r'])[0]; C=(-R.T@f['t']).ravel()
+                lines.append(f'{i+1} {mode}: C=({C[0]:.2f}, {C[1]:.2f}, {C[2]:.2f}) mm | '
+                             f'RMS {f["rms_after"]:.2f} px | shift {f["position_shift_mm"]:.2f} mm | '
+                             f'rotation {f["orientation_shift_deg"]:.2f} deg' + ('' if f['success'] else ' | NOT CONVERGED'))
+        self.fig.text(.025,.025,'\n'.join(lines),fontsize=8,va='bottom')
+        self.fig.canvas.draw_idle()
+
+    def pump(self):
+        if plt.fignum_exists(self.fig.number):
+            self.fig.canvas.flush_events()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--camera', type=int, default=CAMERA_INDEX)
@@ -166,6 +255,7 @@ def main():
     xyz = np.array([fusion_to_wrf(p) for p in PEGS.values()],float)
     xyz[2:,2] += args.peg_z_offset
     initial = project_points(xyz,r0,t0,K,D)
+    plot = PosePlot(xyz, names, r0, t0)
     clicks = []
     result = None
     results = {}
@@ -185,6 +275,7 @@ def main():
         nonlocal result,status
         if event==cv2.EVENT_LBUTTONDOWN and len(clicks)<len(names) and y<dh:
             clicks.append([(x+.5)*w/dw-.5,(y+.5)*h/dh-.5]); result=None; results.clear()
+            plot.update(results, None)
             status = 'All points selected. Press C to fit.' if len(clicks)==len(names) else 'Click next actual centre'
     cv2.setMouseCallback(win,mouse)
     def render():
@@ -213,15 +304,17 @@ def main():
             for j,line in enumerate([prompt,status,'Orange: nominal | White: clicked | Cyan/green/red: fitted | U undo R reset H toggle Q quit']):
                 cv2.putText(view,line,(8,dh+20+j*25),0,.48,(240,240,240),1,cv2.LINE_AA)
             cv2.imshow(win,view)
+            plot.pump()
             key=cv2.waitKey(30)&255
             if key in (27,ord('q')) or cv2.getWindowProperty(win,cv2.WND_PROP_VISIBLE)<1: break
             if key==ord('h'): show_nominal=not show_nominal
-            if key==ord('u') and clicks: clicks.pop(); result=None; results.clear(); status='Last click removed'
-            if key==ord('r'): clicks.clear(); result=None; results.clear(); status='Reset'
+            if key==ord('u') and clicks: clicks.pop(); result=None; results.clear(); status='Last click removed'; plot.update(results, None)
+            if key==ord('r'): clicks.clear(); result=None; results.clear(); status='Reset'; plot.update(results, None)
             if key in (ord('1'),ord('2'),ord('3')):
                 candidate = MODES[key-ord('1')]
                 if candidate in results:
                     selected = candidate; result = results[selected]
+                    plot.update(results, selected)
                     status = f'{selected}: RMS {result["rms_after"]:.2f} px'
             if key==ord('c'):
                 if len(clicks)!=len(names): status='Select all points first'; continue
@@ -246,10 +339,12 @@ def main():
                     selected=next(iter(results)); result=results[selected]
                     status=f'{selected}: RMS {result["rms_after"]:.2f} px | 1/2/3 view | S save'
                 else: status='All fits failed; see console'
+                plot.update(results, selected if results else None)
             if key==ord('s'):
                 if not results: status='Fit with C before saving'; continue
                 previous=selected
                 comparison={}
+                all_payloads={}
                 for mode,fit in results.items():
                     result=fit
                     R=cv2.Rodrigues(fit['r'])[0]; t=fit['t']
@@ -266,6 +361,7 @@ def main():
                         nominal_px=b.tolist(),fitted_px=a.tolist(),error_px=float(e))
                         for n,p,q,b,a,e in zip(names,xyz,clicks,initial,fit['uv'],fit['after'])])
                     (args.output/f'camera_calibration_{mode}.json').write_text(json.dumps(payload,indent=2))
+                    all_payloads[str(MODES.index(mode)+1)] = payload
                     save_image(f'overlay_{mode}.png',render())
                     comparison[mode]=dict(**metrics,camera_matrix=payload['camera_matrix'],
                         dist_coeffs=payload['dist_coeffs'],camera_position_wrf_mm=payload['camera_position_wrf_mm'])
@@ -274,7 +370,18 @@ def main():
                         save_image('calibrated_overlay.png',render())
                 selected=previous; result=results[selected]
                 (args.output/'comparison.json').write_text(json.dumps(comparison,indent=2))
-                status='Saved all available fits and comparison'; print(status)
-    finally: cv2.destroyAllWindows()
+                R0 = cv2.Rodrigues(r0)[0]
+                combined = dict(selected_mode=previous, requested_mode=args.mode,
+                    missing_modes=[m for m in MODES if m not in results],
+                    nominal=dict(camera_matrix=K.tolist(), dist_coeffs=D.tolist(),
+                        rvec=r0.ravel().tolist(), tvec=t0.ravel().tolist(),
+                        R_wrf_to_camera=R0.tolist(), camera_position_wrf_mm=(-R0.T@t0).ravel().tolist()),
+                    modes=all_payloads)
+                (args.output/'camera_calibration_all_modes.json').write_text(json.dumps(combined,indent=2))
+                plot.fig.savefig(args.output/'camera_pose_comparison.png',dpi=160)
+                status='Saved all available fits and 3D plot'; print(status)
+    finally:
+        cv2.destroyAllWindows()
+        plt.close(plot.fig)
 
 if __name__=='__main__': main()
