@@ -18,6 +18,9 @@ import numpy as np
 
 CAMERA_INDEX = 0
 FPS = 30
+CAMERA_WIDTH = 1280
+CAMERA_HEIGHT = 720
+CAMERA_FORMAT = "MJPG"
 
 CALIBRATION_FILE = (
     Path.cwd()
@@ -25,6 +28,7 @@ CALIBRATION_FILE = (
     / 'camera_calibration.json'
 )
 
+RAW_OUTPUT_DIR = Path.cwd() / 'overlay_calibration'
 OUTPUT_DIR = Path.cwd() / 'peg_test_output'
 
 LEFT_RCM_FUSION = np.array([
@@ -118,8 +122,11 @@ def load_calibration(path):
             'Calibration contains invalid values.'
         )
 
-    if width <= 0 or height <= 0:
-        raise ValueError('Invalid calibration resolution.')
+    if (width, height) != (CAMERA_WIDTH, CAMERA_HEIGHT):
+        raise ValueError(
+            f'Calibration resolution {width}x{height} does not match '
+            f'required {CAMERA_WIDTH}x{CAMERA_HEIGHT}. Recalibrate at the required resolution.'
+        )
 
     if K[0, 0] <= 0 or K[1, 1] <= 0:
         raise ValueError('Invalid focal length.')
@@ -277,52 +284,48 @@ def project(w, h, calibration):
 # ============================================================
 
 def capture(index, width, height):
-
+    if (width, height) != (CAMERA_WIDTH, CAMERA_HEIGHT):
+        raise ValueError('Unexpected requested capture resolution')
     cap = cv2.VideoCapture(index)
-
     try:
-
         if not cap.isOpened():
-            raise RuntimeError(
-                f'Cannot open camera {index}'
-            )
-
-        cap.set(
-            cv2.CAP_PROP_FOURCC,
-            cv2.VideoWriter_fourcc(*'MJPG')
-        )
-
-        for prop, val in [
+            raise RuntimeError(f'Cannot open camera {index}')
+        for prop, value in [
+            (cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*CAMERA_FORMAT)),
             (cv2.CAP_PROP_FRAME_WIDTH, width),
             (cv2.CAP_PROP_FRAME_HEIGHT, height),
-            (cv2.CAP_PROP_FPS, FPS)
+            (cv2.CAP_PROP_FPS, FPS),
         ]:
-            cap.set(prop, val)
-
-        print(f'Opening camera {index}')
-        print(f'Requested: {width} x {height} @ {FPS} FPS')
+            if not cap.set(prop, value):
+                print(f'Warning: driver did not acknowledge property {prop}')
+        print(f'Requested: {width} x {height} @ {FPS} FPS, {CAMERA_FORMAT}')
+        print(f'Driver reports: {cap.get(cv2.CAP_PROP_FRAME_WIDTH):g} x '
+              f'{cap.get(cv2.CAP_PROP_FRAME_HEIGHT):g}, '
+              f'{cap.get(cv2.CAP_PROP_FPS):g} FPS')
+        code = int(cap.get(cv2.CAP_PROP_FOURCC))
+        fmt = ''.join(chr((code >> (8*i)) & 255) for i in range(4))
+        print(f'Driver format: {fmt!r}')
+        if fmt != CAMERA_FORMAT:
+            print('Warning: requested MJPG format not confirmed by driver.')
         print('Warming up camera...')
-
-        frame = None
-        deadline = time.monotonic() + 2.0
-
-        while time.monotonic() < deadline or frame is None:
-
+        start = time.monotonic()
+        last_shape = None
+        while time.monotonic() - start < 7.0:
             ok, img = cap.read()
-
-            if ok and img is not None:
-                frame = img
-
-            if time.monotonic() > deadline + 3:
-                break
-
-        if frame is None:
-            raise RuntimeError('No camera frame received')
-
-        print('Photo captured.')
-
-        return frame
-
+            if not ok or img is None:
+                time.sleep(0.01)
+                continue
+            h, w = img.shape[:2]
+            last_shape = (w, h)
+            if (w, h) != (width, height):
+                continue
+            if time.monotonic() - start >= 2.0:
+                print(f'Verified captured frame: {w} x {h}')
+                return img.copy()
+        raise RuntimeError(
+            f'No valid {width}x{height} frame received; last frame: {last_shape}. '
+            'No image will be resized or projected.'
+        )
     finally:
         cap.release()
 
@@ -414,6 +417,14 @@ def main():
     # --------------------------------------------------------
     # Draw projected peg locations
     # --------------------------------------------------------
+
+    # Save an untouched test photograph before drawing any overlays.
+    # Use a separate name to preserve the original calibration photograph.
+    RAW_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    raw_path = RAW_OUTPUT_DIR / 'raw_test_photo.png'
+    if not cv2.imwrite(str(raw_path), raw):
+        raise RuntimeError(f'Failed to save {raw_path}')
+    print('Saved unmodified photo:', raw_path.resolve())
 
     out = raw.copy()
 
