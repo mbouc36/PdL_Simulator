@@ -593,29 +593,9 @@ class VerificationGUI(QWidget):
             hole = HOLES[name].copy()
             if name not in (LEFT_ZERO_HOLE, RIGHT_ZERO_HOLE):
                 hole[2] += PEG_Z_OFFSET_MM
-            exp = expected_rotation(rcm, hole, sign)
             uv = project(hole, w, h)
             if uv is not None:
                 cv2.circle(frame, uv, 14 + i*5, color, 2, cv2.LINE_AA)
-            lines = [f'{side} target {name} | expected q: {quat_text(exp)}',
-                     f'Expected ToF: {expected_tof(rcm, hole, offset):.2f} mm']
-            if self.latest is not None and time.monotonic()-self.latest[0] <= MAX_ZERO_SAMPLE_AGE_S:
-                q, tof = self.latest[1+2*i:3+2*i]
-                lines.append(f'Live ToF: {tof:.2f} mm')
-                if self.zero is not None:
-                    try:
-                        mq = quat_wxyz(self.zero[i] * as_rotation(q))
-                        if np.dot(mq, quat_wxyz(exp)) < 0:
-                            mq = -mq
-                        lines.append(f'Live WRF q: {raw_quat_text(mq)}')
-                    except ValueError:
-                        lines.append('Invalid quaternion')
-            else:
-                lines.append('Live data stale / unavailable')
-            for j, line in enumerate(lines):
-                pos = (12 + i*640, h-86+j*22)
-                cv2.putText(frame, line, pos, cv2.FONT_HERSHEY_SIMPLEX, .48, (0,0,0), 4, cv2.LINE_AA)
-                cv2.putText(frame, line, pos, cv2.FONT_HERSHEY_SIMPLEX, .48, color, 1, cv2.LINE_AA)
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         image = QImage(rgb.data, w, h, rgb.strides[0], QImage.Format_RGB888).copy()
         self.video.setPixmap(QPixmap.fromImage(image).scaled(self.video.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
