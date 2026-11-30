@@ -89,7 +89,7 @@ def main():
     ap.add_argument('--camera', type=int, default=CAMERA_INDEX)
     ap.add_argument('--image', help='Existing raw photograph')
     ap.add_argument('--intrinsics', type=Path, help='JSON with camera_matrix, dist_coeffs, image_width, image_height (OpenCV pinhole model)')
-    ap.add_argument('--output', type=Path, default=Path('extrinsic_output'))
+    ap.add_argument('--output', type=Path, default=Path.cwd() / 'overlay_calibration')
     ap.add_argument('--peg-z-offset', type=float, default=0., help='WRF Z offset in mm for regular pegs only')
     args = ap.parse_args()
     raw = cv2.imread(args.image) if args.image else capture(args.camera)
