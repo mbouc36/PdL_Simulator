@@ -1,26 +1,4 @@
-"""Dual IMU new pegboard live camera overlay. All geometry in mm.
-Camera matrix K:
-[[448.13282445   0.         639.5       ]
- [  0.         448.13282445 359.5       ]
- [  0.           0.           1.        ]]
-
-Distortion coefficients:
-[0. 0. 0. 0. 0.]
-
-Rotation vector:
-[ 1.88901623 -1.95216994  0.53887353]
-
-Translation vector (mm):
-[-39.91065489  39.43707071 -32.15909927]
-
-Camera position WRF (mm):
-[ 49.01   -41.545   -7.3748]
-
-Camera pitch: 59.139 degrees
-Camera yaw:   -1.888 degrees
-Peg Z offset: 0.000 mm
-Saved calibration RMS: 13.307 px
-"""
+"""Dual IMU live camera overlay using saved 1280x720 calibration. Geometry in mm."""
 
 import os
 import json
@@ -320,7 +298,9 @@ class SerialData(QThread):
 
 # Camera calibration: same working directory as peg_extrinsic_calibration.py.
 CAMERA_INDEX = 0
+CAMERA_WIDTH, CAMERA_HEIGHT = 1280, 720
 CAMERA_FPS = 30
+CAMERA_FORMAT = "MJPG"
 CALIBRATION_FILE = Path.cwd() / 'overlay_calibration' / 'camera_calibration.json'
 
 
@@ -333,7 +313,9 @@ def load_camera_calibration(path):
     D = np.asarray(data['dist_coeffs'], dtype=np.float64).reshape(-1, 1)
     rvec = np.asarray(data['rvec'], dtype=np.float64).reshape(3, 1)
     tvec = np.asarray(data['tvec'], dtype=np.float64).reshape(3, 1)
-    w, h = int(data['image_width']), int(data['image_height'])
+    w, h = data['image_width'], data['image_height']
+    if (w, h) != (CAMERA_WIDTH, CAMERA_HEIGHT):
+        raise ValueError(f'Calibration resolution mismatch: expected {CAMERA_WIDTH}x{CAMERA_HEIGHT}, got {w}x{h}. Recalibrate at the required resolution.')
     offset = float(data.get('peg_z_offset_mm', 0.0))
     if not all(np.isfinite(x).all() for x in (K, D, rvec, tvec, offset)):
         raise ValueError('Non-finite camera calibration values')
@@ -345,11 +327,11 @@ def load_camera_calibration(path):
     print(f'Loaded camera calibration: {path.resolve()}')
     print(f'Calibrated resolution: {w} x {h}; camera WRF (mm): {(-R.T @ tvec).ravel()}')
     print(f'Peg Z offset: {offset} mm; saved RMS: {data.get("rms_after_px", "unknown")} px')
-    return K, D if D.size else None, rvec, tvec, R, w, h, offset
+    return K, D if D.size else None, rvec, tvec, R, offset
 
 
 (CAMERA_MATRIX, DIST_COEFFS, CAMERA_RVEC, CAMERA_TVEC, R_CW,
- CAMERA_WIDTH, CAMERA_HEIGHT, PEG_Z_OFFSET_MM) = load_camera_calibration(CALIBRATION_FILE)
+ PEG_Z_OFFSET_MM) = load_camera_calibration(CALIBRATION_FILE)
 
 
 def project(point, width, height):
@@ -381,13 +363,18 @@ class CameraWorker(QThread):
             if not cap.isOpened():
                 self.error.emit('Cannot open camera. Check CAMERA_INDEX and permissions.')
                 return
-            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*CAMERA_FORMAT))
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_WIDTH)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
             cap.set(cv2.CAP_PROP_FPS, CAMERA_FPS)
+            print(f'Requested camera: {CAMERA_WIDTH}x{CAMERA_HEIGHT} @ {CAMERA_FPS} FPS, {CAMERA_FORMAT}', flush=True)
+            print(f'Driver reports: {cap.get(cv2.CAP_PROP_FRAME_WIDTH):g}x{cap.get(cv2.CAP_PROP_FRAME_HEIGHT):g} @ {cap.get(cv2.CAP_PROP_FPS):g} FPS', flush=True)
+            fourcc = int(cap.get(cv2.CAP_PROP_FOURCC))
+            print('Driver format:', ''.join(chr((fourcc >> (8*i)) & 255) for i in range(4)), flush=True)
+            verified = False
             while self.running:
                 ok, frame = cap.read()
-                if not ok or frame is None:
+                if not ok or frame is None or frame.size == 0:
                     self.frame = None
                     self.error.emit('Camera frame unavailable.')
                     break
@@ -396,8 +383,14 @@ class CameraWorker(QThread):
                     self.frame = None
                     self.error.emit(f"Camera resolution mismatch: expected {CAMERA_WIDTH}x{CAMERA_HEIGHT}, got {w}x{h}")
                     break
+                if not verified:
+                    print(f'Live camera frame verified: {w}x{h}', flush=True)
+                    verified = True
                 self.frame = frame
+        except Exception as exc:
+            self.error.emit(f'Camera error: {exc}')
         finally:
+            self.frame = None
             cap.release()
 
 
@@ -472,9 +465,16 @@ class VerificationGUI(QWidget):
         self.status.setText('Calibrated. Live overlay uses measured ToF; Z recalibrates at the starting spots.')
         if self.camera is None or not self.camera.isRunning():
             self.camera = CameraWorker()
-            self.camera.error.connect(self.status.setText)
+            self.camera.error.connect(self.on_camera_error)
             self.camera.start()
         self.timer.start(round(1000 / CAMERA_FPS))
+
+    def on_camera_error(self, message):
+        print(message, flush=True)
+        self.timer.stop()
+        self.status.setText(message + ' Press Z to retry.')
+        self.video.clear()
+        self.video.setText('Camera stopped: ' + message)
 
     def render(self):
         if self.camera is None:
@@ -484,6 +484,10 @@ class VerificationGUI(QWidget):
             return
         frame = raw.copy()
         h, w = frame.shape[:2]
+        if (w, h) != (CAMERA_WIDTH, CAMERA_HEIGHT):
+            self.camera.running = False
+            self.on_camera_error(f'Invalid render resolution: {w}x{h}')
+            return
         for name, point in HOLES.items():
             peg = point.copy()
             if name == LEFT_ZERO_HOLE:
