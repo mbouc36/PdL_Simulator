@@ -8,6 +8,7 @@ import numpy as np
 
 CAMERA_INDEX = 0
 WIDTH, HEIGHT, FPS = 1280, 720, 30
+CAMERA_FORMAT = "MJPG"
 HFOV_DEG = 110.0
 PITCH_DEG = 40.0
 # Optional measured OpenCV intrinsics at the actual capture resolution.
@@ -18,45 +19,75 @@ CAMERA_FUSION = (0., -39.337, -40.776)
 PEGS = {
     'R1C1': (-36.941,1.259,-130.275),
     'R1C7': (30.309,-2.741,-130.275),
-    'R2C5': (17.206, 4.576, -126.317),
-    'R3C2': (-33.294, 9.576, -126.317),
-    'R3C3': (-13.294, 9.576, -126.317),
-    'R4C4': (4.706, 19.576, -126.317),
-    'R4C6': (29.706, 19.576, -126.317),
-    'R5C2': (-33.294, 34.576, -126.317),
-    'R5C3': (-13.294, 34.576, -126.317),
-    'R6C4': (4.706, 49.576, -126.317),
-    'R6C6': (29.706, 49.576, -126.317),
-    'R7C2': (-33.294, 59.576, -126.317),
-    'R7C3': (-13.294, 59.576, -126.317),
-    'R8C5': (17.206, 64.576, -126.317),
+    'R2C5': (17.206, 4.576, -113.766),
+    'R3C2': (-33.294, 9.576, -113.766),
+    'R3C3': (-13.294, 9.576, -113.766),
+    'R4C4': (4.706, 19.576, -113.766),
+    'R4C6': (29.706, 19.576, -113.766),
+    'R5C2': (-33.294, 34.576, -113.766),
+    'R5C3': (-13.294, 34.576, -113.766),
+    'R6C4': (4.706, 49.576, -113.766),
+    'R6C6': (29.706, 49.576, -113.766),
+    'R7C2': (-33.294, 59.576, -113.766),
+    'R7C3': (-13.294, 59.576, -113.766),
+    'R8C5': (17.206, 64.576, -113.766),
 }
 
 def fusion_to_wrf(p):
     x, y, z = np.asarray(p) - LEFT_RCM_FUSION
     return np.array([y, -x, z])
 
+def verify_resolution(frame):
+    if frame is None or frame.size == 0:
+        raise RuntimeError('No valid image received')
+    h, w = frame.shape[:2]
+    if (w, h) != (WIDTH, HEIGHT):
+        raise RuntimeError(
+            f'Resolution mismatch: expected {WIDTH}x{HEIGHT}, got {w}x{h}. '
+            'Calibration aborted; no image resizing is permitted.'
+        )
+    return frame
+
+
 def capture(index):
     cap = cv2.VideoCapture(index)
     try:
         if not cap.isOpened():
             raise RuntimeError(f'Cannot open camera {index}')
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
-        for prop, val in [(cv2.CAP_PROP_FRAME_WIDTH, WIDTH), (cv2.CAP_PROP_FRAME_HEIGHT, HEIGHT), (cv2.CAP_PROP_FPS, FPS)]:
-            cap.set(prop, val)
-        frame = None
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline or frame is None:
+        for prop, val in [
+            (cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*CAMERA_FORMAT)),
+            (cv2.CAP_PROP_FRAME_WIDTH, WIDTH),
+            (cv2.CAP_PROP_FRAME_HEIGHT, HEIGHT),
+            (cv2.CAP_PROP_FPS, FPS),
+        ]:
+            if not cap.set(prop, val):
+                print(f'Warning: driver did not confirm property {prop}')
+        print(f'Requested: {WIDTH}x{HEIGHT} @ {FPS} FPS, {CAMERA_FORMAT}')
+        start = time.monotonic()
+        deadline = start + 7.0
+        last_size = None
+        while time.monotonic() < deadline:
             ok, img = cap.read()
-            if ok and img is not None:
-                frame = img
-            if time.monotonic() > deadline + 3:
-                break
-        if frame is None:
-            raise RuntimeError('No camera frame received')
-        return frame
+            if not ok or img is None or img.size == 0:
+                time.sleep(0.01)
+                continue
+            last_size = (img.shape[1], img.shape[0])
+            if time.monotonic() - start < 2.0:
+                continue
+            if last_size != (WIDTH, HEIGHT):
+                continue
+            verify_resolution(img)
+            fourcc = int(cap.get(cv2.CAP_PROP_FOURCC))
+            fmt = ''.join(chr((fourcc >> (8*i)) & 255) for i in range(4))
+            print(f'Verified frame: {WIDTH}x{HEIGHT}')
+            print(f'Driver-reported FPS: {cap.get(cv2.CAP_PROP_FPS):.2f}; format: {fmt!r}')
+            if fmt != CAMERA_FORMAT:
+                print('Warning: reported capture format differs from requested MJPG')
+            return img
+        raise RuntimeError(f'Could not obtain {WIDTH}x{HEIGHT} frame; last received size: {last_size}')
     finally:
         cap.release()
+
 
 def nominal(w, h):
     a = np.deg2rad(PITCH_DEG)
@@ -93,8 +124,9 @@ def main():
     ap.add_argument('--peg-z-offset', type=float, default=0., help='WRF Z offset in mm for regular pegs only')
     args = ap.parse_args()
     raw = cv2.imread(args.image) if args.image else capture(args.camera)
-    if raw is None: raise RuntimeError('Cannot read image')
+    verify_resolution(raw)
     h,w = raw.shape[:2]
+    print(f'Calibration image verified: {w}x{h}')
     K,D,r0,t0 = nominal(w,h)
     source = 'nominal HFOV; zero distortion'
     if args.intrinsics:
@@ -181,7 +213,7 @@ def main():
             if key==ord('s'):
                 if result is None: status='Fit with C before saving'; continue
                 R=cv2.Rodrigues(result['r'])[0]; t=result['t']
-                payload=dict(image_width=w,image_height=h,camera_matrix=K.tolist(),dist_coeffs=D.ravel().tolist(),
+                payload=dict(image_width=w,image_height=h,camera_fps_requested=None if args.image else FPS,camera_format_requested=None if args.image else CAMERA_FORMAT,camera_matrix=K.tolist(),dist_coeffs=D.ravel().tolist(),
                     rvec=result['r'].ravel().tolist(),tvec=t.ravel().tolist(),R_wrf_to_camera=R.tolist(),
                     camera_position_wrf_mm=(-R.T@t).ravel().tolist(),intrinsics_source=source,
                     convention='X_camera = R_wrf_to_camera @ X_wrf + tvec; mm; OpenCV pinhole',
