@@ -33,7 +33,12 @@ PEGS = {
     'R7C2': (-33.294, 59.576, -126.317),
     'R7C3': (-13.294, 59.576, -126.317),
     'R8C5': (17.206, 64.576, -126.317),
+    'R9C1': (-48.316, 99.909, -128.275),
+    'R9C2': (49.684, 99.909, -128.275),
 }
+
+# Extra reference points retain their measured CAD heights.
+EXTRA_REFERENCES = {'R9C1', 'R9C2'}
 
 def fusion_to_wrf(p):
     x, y, z = np.asarray(p) - LEFT_RCM_FUSION
@@ -155,7 +160,9 @@ class PosePlot:
         for name, point in zip(self.names, xyz):
             ax.text(*point, name, fontsize=7)
         # Reference surface only: regular peg centres lie on a common Z plane.
-        regular = xyz[2:]
+        regular = xyz[[n not in EXTRA_REFERENCES and n not in ('R1C1', 'R1C7') for n in self.names]]
+        extra = xyz[[n in EXTRA_REFERENCES for n in self.names]]
+        ax.scatter(*extra.T, color='darkorange', marker='D', s=45)
         xx, yy = np.meshgrid([regular[:,0].min(), regular[:,0].max()],
                              [regular[:,1].min(), regular[:,1].max()])
         ax.plot_surface(xx, yy, np.full_like(xx, regular[:,2].mean()),
@@ -203,7 +210,7 @@ class PosePlot:
                title='Camera poses and peg centres | selected: '+str(selected or 'nominal'))
         for artist in list(self.fig.texts): artist.remove()
         lines = ['Camera axes: X red, Y green, Z blue (forward); long coloured line = optical axis.',
-                 'Gray surface = regular peg-centre footprint, not measured board edges.',
+                 'Gray surface = regular peg-centre footprint; orange diamonds = R9 references.',
                  'Nominal and fixed-position centres coincide; overlapping axes are expected.']
         for i, mode in enumerate(MODES):
             if mode in results:
@@ -252,7 +259,8 @@ def main():
         raise ValueError("Only zero-skew standard pinhole intrinsics supported")
     names = list(PEGS)
     xyz = np.array([fusion_to_wrf(p) for p in PEGS.values()],float)
-    xyz[2:,2] += args.peg_z_offset
+    regular_mask = [n not in EXTRA_REFERENCES and n not in ('R1C1', 'R1C7') for n in names]
+    xyz[regular_mask,2] += args.peg_z_offset
     initial = project_points(xyz,r0,t0,K,D)
     plot = PosePlot(xyz, names, r0, t0)
     clicks = []
@@ -283,7 +291,7 @@ def main():
         def point(p): return tuple(np.rint(p).astype(int))
         def visible(p): return np.isfinite(p).all() and 0<=p[0]<w and 0<=p[1]<h
         for i,name in enumerate(names):
-            color=(0,255,0) if i==0 else (0,0,255) if i==1 else (255,255,0)
+            color=(0,255,0) if i==0 else (0,0,255) if i==1 else (0,165,255) if name in EXTRA_REFERENCES else (255,255,0)
             if show_nominal and visible(initial[i]):
                 q=point(initial[i]); cv2.circle(img,q,rad+2,(0,165,255),thick,cv2.LINE_AA)
                 cv2.putText(img,name,(q[0]+rad,q[1]-rad),0,fs,(0,165,255),thick,cv2.LINE_AA)
@@ -299,8 +307,8 @@ def main():
             overlay=render()
             view=cv2.resize(overlay,(dw,dh),interpolation=cv2.INTER_AREA)
             view=cv2.copyMakeBorder(view,0,86,0,0,cv2.BORDER_CONSTANT,value=(25,25,25))
-            prompt=f'Click {names[len(clicks)]} ({len(clicks)+1}/14)' if len(clicks)<14 else f'14/14 selected | C fit | S save | {selected}'
-            for j,line in enumerate([prompt,status,'Orange: nominal | White: clicked | Cyan/green/red: fitted | U undo R reset H toggle Q quit']):
+            prompt=f'Click {names[len(clicks)]} ({len(clicks)+1}/{len(names)})' if len(clicks)<len(names) else f'{len(names)}/{len(names)} selected | C fit | S save | {selected}'
+            for j,line in enumerate([prompt,status,'Orange: nominal | White: clicked | Cyan/green/red/orange: fitted | U undo R reset H toggle Q quit']):
                 cv2.putText(view,line,(8,dh+20+j*25),0,.48,(240,240,240),1,cv2.LINE_AA)
             cv2.imshow(win,view)
             plot.pump()
