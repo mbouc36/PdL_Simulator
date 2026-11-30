@@ -1,4 +1,26 @@
-"""Dual IMU new pegboard live camera overlay. All geometry in mm."""
+"""Dual IMU new pegboard live camera overlay. All geometry in mm.
+Camera matrix K:
+[[448.13282445   0.         639.5       ]
+ [  0.         448.13282445 359.5       ]
+ [  0.           0.           1.        ]]
+
+Distortion coefficients:
+[0. 0. 0. 0. 0.]
+
+Rotation vector:
+[ 1.88901623 -1.95216994  0.53887353]
+
+Translation vector (mm):
+[-39.91065489  39.43707071 -32.15909927]
+
+Camera position WRF (mm):
+[ 49.01   -41.545   -7.3748]
+
+Camera pitch: 59.139 degrees
+Camera yaw:   -1.888 degrees
+Peg Z offset: 0.000 mm
+Saved calibration RMS: 13.307 px
+"""
 
 import os
 import json
@@ -71,8 +93,8 @@ FUSION_HOLES = {
 
 
 NEW_FUSION_HOLES = {
-    'R1C1': (-36.544, 0.826, -143.317),
-    'R1C7': (37.956, 0.826, -143.317),
+      'R1C1': (-36.941,1.259,-130.275),
+    'R1C7': (30.309,-2.741,-130.275),
     'R2C5': (17.206, 4.576, -126.317),
     'R3C2': (-33.294, 9.576, -126.317),
     'R3C3': (-13.294, 9.576, -126.317),
