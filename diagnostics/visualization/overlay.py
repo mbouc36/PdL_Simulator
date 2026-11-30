@@ -1,6 +1,7 @@
 """Dual IMU new pegboard live camera overlay. All geometry in mm."""
 
 import os
+import json
 import sys
 import time
 from collections import deque
@@ -295,32 +296,49 @@ class SerialData(QThread):
             ser.close()
 
 
-# Camera settings: change index/backend as required by your system.
+# Camera calibration: same working directory as peg_extrinsic_calibration.py.
 CAMERA_INDEX = 0
-CAMERA_WIDTH = 1280
-CAMERA_HEIGHT = 720
 CAMERA_FPS = 30
-CAMERA_HFOV_DEG = 110.0
-CAMERA_PITCH_DEG = 40.0
-# Optional OpenCV calibration at the actual capture resolution.
-CAMERA_MATRIX = None
-DIST_COEFFS = None
+CALIBRATION_FILE = Path.cwd() / 'overlay_calibration' / 'camera_calibration.json'
 
-# WRF +X forward, +Y left, +Z up. OpenCV +x right, +y down, +z forward.
-R_WC = Rotation.from_euler('y', CAMERA_PITCH_DEG, degrees=True).as_matrix() @ np.array([
-    [0., 0., 1.], [-1., 0., 0.], [0., -1., 0.]])
-R_CW = R_WC.T
+
+def load_camera_calibration(path):
+    if not path.is_file():
+        raise FileNotFoundError(f'Calibration not found: {path}. Run peg_extrinsic_calibration.py first.')
+    with path.open('r', encoding='utf-8') as f:
+        data = json.load(f)
+    K = np.asarray(data['camera_matrix'], dtype=np.float64).reshape(3, 3)
+    D = np.asarray(data['dist_coeffs'], dtype=np.float64).reshape(-1, 1)
+    rvec = np.asarray(data['rvec'], dtype=np.float64).reshape(3, 1)
+    tvec = np.asarray(data['tvec'], dtype=np.float64).reshape(3, 1)
+    w, h = int(data['image_width']), int(data['image_height'])
+    offset = float(data.get('peg_z_offset_mm', 0.0))
+    if not all(np.isfinite(x).all() for x in (K, D, rvec, tvec, offset)):
+        raise ValueError('Non-finite camera calibration values')
+    if w <= 0 or h <= 0 or K[0, 0] <= 0 or K[1, 1] <= 0:
+        raise ValueError('Invalid camera resolution or focal length')
+    if D.size not in (0, 4, 5, 8, 12, 14):
+        raise ValueError('Invalid pinhole distortion coefficients')
+    R, _ = cv2.Rodrigues(rvec)
+    print(f'Loaded camera calibration: {path.resolve()}')
+    print(f'Calibrated resolution: {w} x {h}; camera WRF (mm): {(-R.T @ tvec).ravel()}')
+    print(f'Peg Z offset: {offset} mm; saved RMS: {data.get("rms_after_px", "unknown")} px')
+    return K, D if D.size else None, rvec, tvec, R, w, h, offset
+
+
+(CAMERA_MATRIX, DIST_COEFFS, CAMERA_RVEC, CAMERA_TVEC, R_CW,
+ CAMERA_WIDTH, CAMERA_HEIGHT, PEG_Z_OFFSET_MM) = load_camera_calibration(CALIBRATION_FILE)
 
 
 def project(point, width, height):
-    pc = R_CW @ (np.asarray(point, dtype=float) - CAMERA_LENS)
-    if not np.isfinite(pc).all() or pc[2] <= 1e-6:
+    if (width, height) != (CAMERA_WIDTH, CAMERA_HEIGHT):
         return None
-    f = width / (2 * np.tan(np.deg2rad(CAMERA_HFOV_DEG / 2)))
-    K = (np.array([[f, 0, (width-1)/2], [0, f, (height-1)/2], [0, 0, 1.]])
-         if CAMERA_MATRIX is None else np.asarray(CAMERA_MATRIX, dtype=float))
-    dist = np.zeros(5) if DIST_COEFFS is None else np.asarray(DIST_COEFFS, dtype=float)
-    uv, _ = cv2.projectPoints(pc.reshape(1, 3), np.zeros(3), np.zeros(3), K, dist)
+    point = np.asarray(point, dtype=np.float64).reshape(3, 1)
+    pc = R_CW @ point + CAMERA_TVEC
+    if not np.isfinite(pc).all() or pc[2, 0] <= 1e-6:
+        return None
+    uv, _ = cv2.projectPoints(point.reshape(1, 3), CAMERA_RVEC,
+                              CAMERA_TVEC, CAMERA_MATRIX, DIST_COEFFS)
     u, v = uv.reshape(2)
     if not np.isfinite([u, v]).all() or not (0 <= u < width and 0 <= v < height):
         return None
@@ -341,14 +359,20 @@ class CameraWorker(QThread):
             if not cap.isOpened():
                 self.error.emit('Cannot open camera. Check CAMERA_INDEX and permissions.')
                 return
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_WIDTH)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
             cap.set(cv2.CAP_PROP_FPS, CAMERA_FPS)
             while self.running:
                 ok, frame = cap.read()
-                if not ok:
+                if not ok or frame is None:
                     self.frame = None
                     self.error.emit('Camera frame unavailable.')
+                    break
+                h, w = frame.shape[:2]
+                if (w, h) != (CAMERA_WIDTH, CAMERA_HEIGHT):
+                    self.frame = None
+                    self.error.emit(f"Camera resolution mismatch: expected {CAMERA_WIDTH}x{CAMERA_HEIGHT}, got {w}x{h}")
                     break
                 self.frame = frame
         finally:
@@ -373,7 +397,7 @@ class VerificationGUI(QWidget):
         self.button.setEnabled(False)
         self.button.clicked.connect(self.zero_now)
         root.addWidget(self.button)
-        root.addWidget(QLabel('Cyan: peg locations | Green: left tip | Red: right tip'))
+        root.addWidget(QLabel('Cyan: pegs | Green: left calibration / tip | Red: right calibration / tip'))
         self.video = QLabel('Camera opens after Z calibration.')
         self.video.setAlignment(Qt.AlignCenter)
         self.video.setMinimumSize(320, 240)
@@ -431,15 +455,26 @@ class VerificationGUI(QWidget):
         self.timer.start(round(1000 / CAMERA_FPS))
 
     def render(self):
-        if self.camera is None or self.camera.frame is None:
+        if self.camera is None:
             return
-        frame = self.camera.frame.copy()
+        raw = self.camera.frame
+        if raw is None:
+            return
+        frame = raw.copy()
         h, w = frame.shape[:2]
         for name, point in HOLES.items():
-            uv = project(point, w, h)
+            peg = point.copy()
+            if name == LEFT_ZERO_HOLE:
+                color, label = (0,255,0), name + ' LEFT CAL'
+            elif name == RIGHT_ZERO_HOLE:
+                color, label = (0,0,255), name + ' RIGHT CAL'
+            else:
+                peg[2] += PEG_Z_OFFSET_MM
+                color, label = (255,255,0), name
+            uv = project(peg, w, h)
             if uv is not None:
-                cv2.circle(frame, uv, 5, (255, 255, 0), -1, cv2.LINE_AA)
-                cv2.putText(frame, name, (uv[0]+7, uv[1]-7), cv2.FONT_HERSHEY_SIMPLEX, .45, (255,255,0), 1, cv2.LINE_AA)
+                cv2.circle(frame, uv, 5, color, -1, cv2.LINE_AA)
+                cv2.putText(frame, label, (uv[0]+7, uv[1]-7), cv2.FONT_HERSHEY_SIMPLEX, .45, color, 1, cv2.LINE_AA)
         if self.zero is not None and self.latest is not None:
             stamp, lq, lt, rq, rt = self.latest
             if time.monotonic() - stamp <= MAX_ZERO_SAMPLE_AGE_S:
@@ -453,6 +488,10 @@ class VerificationGUI(QWidget):
                         uv = project(tip, w, h)
                     except ValueError:
                         continue
+                    text = f'{name} TIP: X={tip[0]:.1f} Y={tip[1]:.1f} Z={tip[2]:.1f} mm'
+                    pos = (15, 30 if name == 'L' else 55)
+                    cv2.putText(frame, text, pos, cv2.FONT_HERSHEY_SIMPLEX, .55, (0,0,0), 4, cv2.LINE_AA)
+                    cv2.putText(frame, text, pos, cv2.FONT_HERSHEY_SIMPLEX, .55, color, 2, cv2.LINE_AA)
                     if uv is not None:
                         cv2.circle(frame, uv, 10, color, 2, cv2.LINE_AA)
                         cv2.drawMarker(frame, uv, color, cv2.MARKER_CROSS, 13, 2)
