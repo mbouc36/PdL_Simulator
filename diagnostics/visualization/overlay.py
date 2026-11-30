@@ -398,7 +398,7 @@ class VerificationGUI(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle('New pegboard — live camera overlay')
-        self.resize(1280, 820)
+        self.resize(1280, 950)
         self.latest = None
         self.zero = None
         self.ready = False
@@ -413,6 +413,22 @@ class VerificationGUI(QWidget):
         self.button.clicked.connect(self.zero_now)
         root.addWidget(self.button)
         root.addWidget(QLabel('Cyan: pegs | Green: left calibration / tip | Red: right calibration / tip'))
+        controls = QGroupBox('Live verification — tick marks down for expected orientation')
+        grid = QGridLayout(controls)
+        self.selectors = [QComboBox(), QComboBox()]
+        self.infos = [QLabel(), QLabel()]
+        for i, (side, zero) in enumerate((('LEFT', LEFT_ZERO_HOLE), ('RIGHT', RIGHT_ZERO_HOLE))):
+            selector = self.selectors[i]
+            selector.addItems(list(HOLES))
+            selector.setCurrentText(zero)
+            grid.addWidget(QLabel(side + ' target peg'), 0, i * 2)
+            grid.addWidget(selector, 0, i * 2 + 1)
+            self.infos[i].setStyleSheet('font-family: monospace; font-size: 12px;')
+            self.infos[i].setTextInteractionFlags(Qt.TextSelectableByMouse)
+            grid.addWidget(self.infos[i], 1, i * 2, 1, 2)
+            selector.currentTextChanged.connect(self.refresh_measurements)
+        root.addWidget(controls)
+        self.refresh_measurements()
         self.video = QLabel('Camera opens after Z calibration.')
         self.video.setAlignment(Qt.AlignCenter)
         self.video.setMinimumSize(320, 240)
@@ -431,10 +447,14 @@ class VerificationGUI(QWidget):
         self.thread.failed.connect(self.on_failed)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.render)
+        self.measurement_timer = QTimer(self)
+        self.measurement_timer.timeout.connect(self.refresh_measurements)
+        self.measurement_timer.start(100)
         self.thread.start()
 
     def receive(self, sample):
         self.latest = sample
+        self.refresh_measurements()
 
     def on_converged(self, result):
         self.ready = True
@@ -462,6 +482,7 @@ class VerificationGUI(QWidget):
         except ValueError as exc:
             self.status.setText(str(exc))
             return
+        self.refresh_measurements()
         self.status.setText('Calibrated. Live overlay uses measured ToF; Z recalibrates at the starting spots.')
         if self.camera is None or not self.camera.isRunning():
             self.camera = CameraWorker()
@@ -476,7 +497,48 @@ class VerificationGUI(QWidget):
         self.video.clear()
         self.video.setText('Camera stopped: ' + message)
 
+    def refresh_measurements(self, *args):
+        for i, (rcm, offset, sign) in enumerate(((LEFT_RCM, LEFT_TOF_OFFSET_MM, LEFT_X_SIGN),
+                                                (RIGHT_RCM, RIGHT_TOF_OFFSET_MM, RIGHT_X_SIGN))):
+            name = self.selectors[i].currentText()
+            hole = HOLES[name].copy()
+            if name not in (LEFT_ZERO_HOLE, RIGHT_ZERO_HOLE):
+                hole[2] += PEG_Z_OFFSET_MM
+            exp = expected_rotation(rcm, hole, sign)
+            et = expected_tof(rcm, hole, offset)
+            lines = [f'Expected ToF: {et:.3f} mm',
+                     f'Expected WRF q: {quat_text(exp)}']
+            if self.latest is None or time.monotonic() - self.latest[0] > MAX_ZERO_SAMPLE_AGE_S:
+                lines.append('Live data unavailable / stale')
+            else:
+                q, tof = self.latest[1+2*i:3+2*i]
+                raw = np.asarray(q)
+                if QUATERNION_ORDER == 'xyzw':
+                    raw = raw[[3, 0, 1, 2]]
+                lines.append(f'Raw AHRS q:     {raw_quat_text(raw)}')
+                valid = np.isfinite(tof) and 0 <= tof <= TOOL_LENGTH_MM-offset
+                lines.append(f'Live ToF: {tof:.3f} mm | error: {tof-et:+.3f} mm' if valid else f'Live ToF: {tof} mm (invalid)')
+                if self.zero is not None:
+                    try:
+                        measured = self.zero[i] * as_rotation(q)
+                        mq = quat_wxyz(measured)
+                        if np.dot(mq, quat_wxyz(exp)) < 0:
+                            mq = -mq
+                        angle = np.degrees((exp.inv() * measured).magnitude())
+                        shaft = np.degrees(np.arccos(np.clip(np.dot(exp.apply([0,0,1]), measured.apply([0,0,1])), -1, 1)))
+                        lines += [f'Measured WRF q: {raw_quat_text(mq)}',
+                                  f'Orientation error: {angle:.2f} deg | shaft: {shaft:.2f} deg']
+                        if valid:
+                            tip = geometry(rcm, measured, tof, offset)['tip']
+                            lines.append(f'Tip error: {np.linalg.norm(tip-hole):.2f} mm')
+                    except ValueError as exc:
+                        lines.append(f'Invalid orientation: {exc}')
+                else:
+                    lines.append('Measured WRF q: press Z first')
+            self.infos[i].setText('\n'.join(lines))
+
     def render(self):
+        self.refresh_measurements()
         if self.camera is None:
             return
         raw = self.camera.frame
@@ -524,12 +586,43 @@ class VerificationGUI(QWidget):
                         cv2.putText(frame, name, (uv[0]+12, uv[1]+15), cv2.FONT_HERSHEY_SIMPLEX, .6, color, 2)
             else:
                 cv2.putText(frame, 'STALE SENSOR DATA', (15,30), cv2.FONT_HERSHEY_SIMPLEX, .7, (0,0,255), 2)
+        for i, (side, rcm, offset, sign, color) in enumerate((
+                ('L', LEFT_RCM, LEFT_TOF_OFFSET_MM, LEFT_X_SIGN, (0,255,0)),
+                ('R', RIGHT_RCM, RIGHT_TOF_OFFSET_MM, RIGHT_X_SIGN, (0,0,255)))):
+            name = self.selectors[i].currentText()
+            hole = HOLES[name].copy()
+            if name not in (LEFT_ZERO_HOLE, RIGHT_ZERO_HOLE):
+                hole[2] += PEG_Z_OFFSET_MM
+            exp = expected_rotation(rcm, hole, sign)
+            uv = project(hole, w, h)
+            if uv is not None:
+                cv2.circle(frame, uv, 14 + i*5, color, 2, cv2.LINE_AA)
+            lines = [f'{side} target {name} | expected q: {quat_text(exp)}',
+                     f'Expected ToF: {expected_tof(rcm, hole, offset):.2f} mm']
+            if self.latest is not None and time.monotonic()-self.latest[0] <= MAX_ZERO_SAMPLE_AGE_S:
+                q, tof = self.latest[1+2*i:3+2*i]
+                lines.append(f'Live ToF: {tof:.2f} mm')
+                if self.zero is not None:
+                    try:
+                        mq = quat_wxyz(self.zero[i] * as_rotation(q))
+                        if np.dot(mq, quat_wxyz(exp)) < 0:
+                            mq = -mq
+                        lines.append(f'Live WRF q: {raw_quat_text(mq)}')
+                    except ValueError:
+                        lines.append('Invalid quaternion')
+            else:
+                lines.append('Live data stale / unavailable')
+            for j, line in enumerate(lines):
+                pos = (12 + i*640, h-86+j*22)
+                cv2.putText(frame, line, pos, cv2.FONT_HERSHEY_SIMPLEX, .48, (0,0,0), 4, cv2.LINE_AA)
+                cv2.putText(frame, line, pos, cv2.FONT_HERSHEY_SIMPLEX, .48, color, 1, cv2.LINE_AA)
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         image = QImage(rgb.data, w, h, rgb.strides[0], QImage.Format_RGB888).copy()
         self.video.setPixmap(QPixmap.fromImage(image).scaled(self.video.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
     def shutdown(self):
         self.timer.stop()
+        self.measurement_timer.stop()
         self.thread.stop()
         if self.camera is not None:
             self.camera.running = False
