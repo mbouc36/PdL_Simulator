@@ -1,19 +1,36 @@
-"""Single-photo CAD pegboard projection test. No sensors required."""
+
+"""Single-photo calibrated CAD pegboard projection test.
+No sensors required.
+"""
+
 import argparse
+import json
 import time
 from pathlib import Path
+
 import cv2
 import numpy as np
 
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
+
 CAMERA_INDEX = 0
-WIDTH, HEIGHT, FPS = 1280, 720, 30
-HFOV_DEG = 110.0
-PITCH_DEG = 40.0
-# Optional measured OpenCV intrinsics at the actual capture resolution.
-CAMERA_MATRIX = None
-DIST_COEFFS = None
-LEFT_RCM_FUSION = np.array([-39.413, -52.663, -45.256])
-CAMERA_FUSION = (0., -39.337, -40.776)
+FPS = 30
+
+CALIBRATION_FILE = (
+    Path.cwd()
+    / 'overlay_calibration'
+    / 'camera_calibration.json'
+)
+
+OUTPUT_DIR = Path.cwd() / 'peg_test_output'
+
+LEFT_RCM_FUSION = np.array([
+    -39.413, -52.663, -45.256
+])
+
 PEGS = {
     'R1C1': (-36.544, 0.826, -143.317),
     'R1C7': (37.956, 0.826, -143.317),
@@ -31,96 +48,575 @@ PEGS = {
     'R8C5': (17.206, 64.576, -126.317),
 }
 
-def fusion_to_wrf(p):
-    x, y, z = np.asarray(p) - LEFT_RCM_FUSION
-    return np.array([y, -x, z])
+CALIBRATION_PEGS = ('R1C1', 'R1C7')
 
-def project(w, h, pitch, hfov):
-    a = np.deg2rad(pitch)
-    c, s = np.cos(a), np.sin(a)
-    # Rows: camera right, down, forward expressed in WRF.
-    R = np.array([[0., -1., 0.], [-s, 0., -c], [c, 0., -s]])
-    C = fusion_to_wrf(CAMERA_FUSION)
-    f = w / (2 * np.tan(np.deg2rad(hfov) / 2))
-    K = np.array([[f, 0., (w-1)/2], [0., f, (h-1)/2], [0., 0., 1.]]) if CAMERA_MATRIX is None else np.asarray(CAMERA_MATRIX, dtype=float)
-    D = np.zeros(5) if DIST_COEFFS is None else np.asarray(DIST_COEFFS, dtype=float)
-    xyz = np.array([fusion_to_wrf(p) for p in PEGS.values()])
-    cam = (R @ (xyz-C).T).T
-    print('Camera WRF (mm):', C, '\nK:\n', K)
-    for name, p in zip(PEGS, cam):
-        if p[2] <= 0:
+
+# ============================================================
+# FUSION TO WRF
+# ============================================================
+
+def fusion_to_wrf(p):
+
+    x, y, z = (
+        np.asarray(p, dtype=np.float64)
+        - LEFT_RCM_FUSION
+    )
+
+    return np.array([y, -x, z], dtype=np.float64)
+
+
+# ============================================================
+# LOAD CAMERA CALIBRATION
+# ============================================================
+
+def load_calibration(path):
+
+    path = Path(path)
+
+    if not path.is_file():
+        raise FileNotFoundError(
+            f'Calibration file not found:\n'
+            f'{path.resolve()}\n'
+            'Run peg_extrinsic_calibration.py first.'
+        )
+
+    with path.open('r', encoding='utf-8') as f:
+        data = json.load(f)
+
+    K = np.asarray(
+        data['camera_matrix'],
+        dtype=np.float64
+    ).reshape(3, 3)
+
+    D = np.asarray(
+        data['dist_coeffs'],
+        dtype=np.float64
+    ).reshape(-1, 1)
+
+    rvec = np.asarray(
+        data['rvec'],
+        dtype=np.float64
+    ).reshape(3, 1)
+
+    tvec = np.asarray(
+        data['tvec'],
+        dtype=np.float64
+    ).reshape(3, 1)
+
+    width = int(data['image_width'])
+    height = int(data['image_height'])
+
+    peg_z_offset = float(
+        data.get('peg_z_offset_mm', 0.0)
+    )
+
+    if not all(
+        np.isfinite(a).all()
+        for a in (K, D, rvec, tvec)
+    ):
+        raise ValueError(
+            'Calibration contains invalid values.'
+        )
+
+    if width <= 0 or height <= 0:
+        raise ValueError('Invalid calibration resolution.')
+
+    if K[0, 0] <= 0 or K[1, 1] <= 0:
+        raise ValueError('Invalid focal length.')
+
+    if D.size not in (0, 4, 5, 8, 12, 14):
+        raise ValueError('Invalid distortion coefficients.')
+
+    if not np.isfinite(peg_z_offset):
+        raise ValueError('Invalid peg Z offset.')
+
+    if D.size == 0:
+        D = None
+
+    # WRF-to-camera rotation matrix.
+    R, _ = cv2.Rodrigues(rvec)
+
+    # Camera optical centre in WRF.
+    C = (-R.T @ tvec).reshape(3)
+
+    # Camera forward direction in WRF.
+    optical_axis = R.T @ np.array([0., 0., 1.])
+
+    pitch = np.degrees(
+        np.arctan2(
+            -optical_axis[2],
+            np.hypot(
+                optical_axis[0],
+                optical_axis[1]
+            )
+        )
+    )
+
+    yaw = np.degrees(
+        np.arctan2(
+            optical_axis[1],
+            optical_axis[0]
+        )
+    )
+
+    print('\n' + '=' * 60)
+    print('LOADED CAMERA CALIBRATION')
+    print('=' * 60)
+
+    print('File:', path.resolve())
+    print(f'Resolution: {width} x {height}')
+
+    print('\nCamera matrix K:')
+    print(K)
+
+    print('\nDistortion coefficients:')
+    print(None if D is None else D.ravel())
+
+    print('\nRotation vector:')
+    print(rvec.ravel())
+
+    print('\nTranslation vector (mm):')
+    print(tvec.ravel())
+
+    print('\nCamera position WRF (mm):')
+    print(np.round(C, 4))
+
+    print(f'\nCamera pitch: {pitch:.3f} degrees')
+    print(f'Camera yaw:   {yaw:.3f} degrees')
+    print(f'Peg Z offset: {peg_z_offset:.3f} mm')
+
+    rms = data.get('rms_after_px')
+
+    if rms is not None:
+        print(f'Saved calibration RMS: {rms:.3f} px')
+
+    print('=' * 60 + '\n')
+
+    return {
+        'K': K,
+        'D': D,
+        'R': R,
+        'rvec': rvec,
+        'tvec': tvec,
+        'width': width,
+        'height': height,
+        'peg_z_offset': peg_z_offset,
+        'rms': rms
+    }
+
+
+# ============================================================
+# PROJECT PEGBOARD POINTS USING SAVED CALIBRATION
+# ============================================================
+
+def project(w, h, calibration):
+
+    K = calibration['K']
+    D = calibration['D']
+    R = calibration['R']
+    rvec = calibration['rvec']
+    tvec = calibration['tvec']
+
+    names = list(PEGS.keys())
+
+    # Convert all CAD peg coordinates to WRF.
+    xyz = np.array(
+        [fusion_to_wrf(PEGS[name]) for name in names],
+        dtype=np.float64
+    )
+
+    # Apply the same peg height offset used during
+    # extrinsic calibration, excluding calibration spots.
+    for i, name in enumerate(names):
+
+        if name not in CALIBRATION_PEGS:
+            xyz[i, 2] += calibration['peg_z_offset']
+
+    # Transform WRF points into camera coordinates.
+    cam = (R @ xyz.T + tvec).T
+
+    for name, point_wrf, point_cam in zip(
+        names, xyz, cam
+    ):
+
+        if not np.isfinite(point_cam).all():
+            yield name, None, 'invalid point'
+            continue
+
+        # Reject points behind the camera.
+        if point_cam[2] <= 1e-6:
             yield name, None, 'behind camera'
             continue
-        uv, _ = cv2.projectPoints(p.reshape(1,3), np.zeros(3), np.zeros(3), K, D)
-        u,v = uv.reshape(2)
-        yield name, (u,v), 'visible' if 0 <= u < w and 0 <= v < h else 'outside image'
 
-def capture(index):
+        # Apply saved extrinsics, intrinsics and distortion.
+        uv, _ = cv2.projectPoints(
+            point_wrf.reshape(1, 3),
+            rvec,
+            tvec,
+            K,
+            D
+        )
+
+        u, v = uv.reshape(2)
+
+        if not np.isfinite([u, v]).all():
+            yield name, None, 'invalid projection'
+            continue
+
+        status = (
+            'visible'
+            if 0 <= u < w and 0 <= v < h
+            else 'outside image'
+        )
+
+        yield name, (u, v), status
+
+
+# ============================================================
+# CAPTURE SINGLE PHOTO
+# ============================================================
+
+def capture(index, width, height):
+
     cap = cv2.VideoCapture(index)
+
     try:
+
         if not cap.isOpened():
-            raise RuntimeError(f'Cannot open camera {index}')
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
-        for prop, val in [(cv2.CAP_PROP_FRAME_WIDTH, WIDTH), (cv2.CAP_PROP_FRAME_HEIGHT, HEIGHT), (cv2.CAP_PROP_FPS, FPS)]:
+            raise RuntimeError(
+                f'Cannot open camera {index}'
+            )
+
+        cap.set(
+            cv2.CAP_PROP_FOURCC,
+            cv2.VideoWriter_fourcc(*'MJPG')
+        )
+
+        for prop, val in [
+            (cv2.CAP_PROP_FRAME_WIDTH, width),
+            (cv2.CAP_PROP_FRAME_HEIGHT, height),
+            (cv2.CAP_PROP_FPS, FPS)
+        ]:
             cap.set(prop, val)
+
+        print(f'Opening camera {index}')
+        print(f'Requested: {width} x {height} @ {FPS} FPS')
+        print('Warming up camera...')
+
         frame = None
         deadline = time.monotonic() + 2.0
+
         while time.monotonic() < deadline or frame is None:
+
             ok, img = cap.read()
+
             if ok and img is not None:
                 frame = img
+
             if time.monotonic() > deadline + 3:
                 break
+
         if frame is None:
             raise RuntimeError('No camera frame received')
+
+        print('Photo captured.')
+
         return frame
+
     finally:
         cap.release()
 
+
+# ============================================================
+# MAIN
+# ============================================================
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--camera', type=int, default=CAMERA_INDEX)
-    parser.add_argument('--image', help='Use an existing photo instead of camera')
-    parser.add_argument('--pitch', type=float, default=PITCH_DEG)
-    parser.add_argument('--hfov', type=float, default=HFOV_DEG)
-    parser.add_argument('--output', type=Path, default=Path('peg_test_output'))
-    parser.add_argument('--no-display', action='store_true')
+
+    parser = argparse.ArgumentParser(
+        description=__doc__
+    )
+
+    parser.add_argument(
+        '--camera',
+        type=int,
+        default=CAMERA_INDEX
+    )
+
+    parser.add_argument(
+        '--image',
+        type=Path,
+        help='Use an existing photo instead of camera'
+    )
+
+    parser.add_argument(
+        '--calibration',
+        type=Path,
+        default=CALIBRATION_FILE,
+        help='Path to camera_calibration.json'
+    )
+
+    parser.add_argument(
+        '--output',
+        type=Path,
+        default=OUTPUT_DIR
+    )
+
+    parser.add_argument(
+        '--no-display',
+        action='store_true'
+    )
+
     args = parser.parse_args()
-    if not 0 < args.hfov < 180:
-        parser.error('HFOV must be between 0 and 180 degrees')
-    raw = cv2.imread(args.image) if args.image else capture(args.camera)
+
+    # --------------------------------------------------------
+    # Load saved calibration
+    # --------------------------------------------------------
+
+    calibration = load_calibration(args.calibration)
+
+    width = calibration['width']
+    height = calibration['height']
+
+    # --------------------------------------------------------
+    # Capture or load photo
+    # --------------------------------------------------------
+
+    if args.image:
+
+        raw = cv2.imread(str(args.image))
+
+    else:
+
+        raw = capture(
+            args.camera,
+            width,
+            height
+        )
+
     if raw is None:
         raise RuntimeError('Could not read input photo')
-    h,w = raw.shape[:2]
-    print(f'Actual image: {w} x {h}; pitch={args.pitch}; HFOV={args.hfov}')
+
+    h, w = raw.shape[:2]
+
+    print(f'Actual image: {w} x {h}')
+
+    # Require the same resolution used for calibration.
+    if (w, h) != (width, height):
+
+        raise RuntimeError(
+            f'Image resolution does not match calibration.\n'
+            f'Calibration: {width} x {height}\n'
+            f'Actual:      {w} x {h}\n'
+            'Use the same camera resolution as calibration.'
+        )
+
+    # --------------------------------------------------------
+    # Draw projected peg locations
+    # --------------------------------------------------------
+
     out = raw.copy()
-    scale = max(0.45, w/1280 * 0.55)
-    radius = max(4, round(w/160))
-    thickness = max(1, round(w/640))
-    for name, uv, status in project(w,h,args.pitch,args.hfov):
-        print(f'{name:5s} {str(None if uv is None else np.round(uv,2)):25s} {status}')
+
+    scale = max(0.45, w / 1280 * 0.55)
+    radius = max(4, round(w / 160))
+    thickness = max(1, round(w / 640))
+
+    visible_count = 0
+
+    print('\nPROJECTED PEG LOCATIONS')
+    print('-' * 60)
+
+    for name, uv, status in project(w, h, calibration):
+
+        print(
+            f'{name:5s} '
+            f'{str(None if uv is None else np.round(uv, 2)):25s} '
+            f'{status}'
+        )
+
         if status != 'visible':
             continue
-        x,y = np.rint(uv).astype(int)
-        color = (0,255,0) if name == 'R1C1' else (0,0,255) if name == 'R1C7' else (255,255,0)
-        label = name + (' LEFT CAL' if name == 'R1C1' else ' RIGHT CAL' if name == 'R1C7' else '')
-        cv2.circle(out,(x,y),radius+2,(0,0,0),thickness+2,cv2.LINE_AA)
-        cv2.circle(out,(x,y),radius,color,-1,cv2.LINE_AA)
-        (tw,th),_ = cv2.getTextSize(label,cv2.FONT_HERSHEY_SIMPLEX,scale,thickness)
-        pos = (max(0,min(x+radius+4,w-tw-2)),max(th+2,min(y-radius,h-2)))
-        cv2.putText(out,label,pos,cv2.FONT_HERSHEY_SIMPLEX,scale,(0,0,0),thickness+3,cv2.LINE_AA)
-        cv2.putText(out,label,pos,cv2.FONT_HERSHEY_SIMPLEX,scale,color,thickness,cv2.LINE_AA)
-    args.output.mkdir(parents=True,exist_ok=True)
-    for name, img in [('raw_photo.png',raw),('peg_overlay.png',out)]:
-        path = args.output/name
-        if not cv2.imwrite(str(path),img):
-            raise RuntimeError(f'Failed to save {path}')
-        print('Saved:',path.resolve())
+
+        visible_count += 1
+
+        x, y = np.rint(uv).astype(int)
+
+        x = int(np.clip(x, 0, w - 1))
+        y = int(np.clip(y, 0, h - 1))
+
+        # Green: left calibration spot.
+        # Red: right calibration spot.
+        # Cyan: regular peg locations.
+        if name == 'R1C1':
+
+            color = (0, 255, 0)
+            label = name + ' LEFT CAL'
+
+        elif name == 'R1C7':
+
+            color = (0, 0, 255)
+            label = name + ' RIGHT CAL'
+
+        else:
+
+            color = (255, 255, 0)
+            label = name
+
+        # Black outline.
+        cv2.circle(
+            out,
+            (x, y),
+            radius + 2,
+            (0, 0, 0),
+            thickness + 2,
+            cv2.LINE_AA
+        )
+
+        # Projected peg dot.
+        cv2.circle(
+            out,
+            (x, y),
+            radius,
+            color,
+            -1,
+            cv2.LINE_AA
+        )
+
+        # Small black centre marker.
+        cv2.circle(
+            out,
+            (x, y),
+            1,
+            (0, 0, 0),
+            -1,
+            cv2.LINE_AA
+        )
+
+        (tw, th), _ = cv2.getTextSize(
+            label,
+            cv2.FONT_HERSHEY_SIMPLEX,
+            scale,
+            thickness
+        )
+
+        pos = (
+            max(0, min(x + radius + 4, w - tw - 2)),
+            max(th + 2, min(y - radius, h - 2))
+        )
+
+        # Label outline.
+        cv2.putText(
+            out,
+            label,
+            pos,
+            cv2.FONT_HERSHEY_SIMPLEX,
+            scale,
+            (0, 0, 0),
+            thickness + 3,
+            cv2.LINE_AA
+        )
+
+        # Label.
+        cv2.putText(
+            out,
+            label,
+            pos,
+            cv2.FONT_HERSHEY_SIMPLEX,
+            scale,
+            color,
+            thickness,
+            cv2.LINE_AA
+        )
+
+    print('-' * 60)
+    print(f'Visible pegs: {visible_count}/{len(PEGS)}')
+
+    # --------------------------------------------------------
+    # Display calibration information on image
+    # --------------------------------------------------------
+
+    info = [
+        'CALIBRATED PEG OVERLAY',
+        f'Resolution: {w} x {h}',
+        f'Visible pegs: {visible_count}/{len(PEGS)}'
+    ]
+
+    if calibration['rms'] is not None:
+
+        info.append(
+            f"Saved calibration RMS: "
+            f"{calibration['rms']:.3f} px"
+        )
+
+    for i, line in enumerate(info):
+
+        pos = (12, 25 + i * 24)
+
+        cv2.putText(
+            out,
+            line,
+            pos,
+            cv2.FONT_HERSHEY_SIMPLEX,
+            scale,
+            (0, 0, 0),
+            thickness + 3,
+            cv2.LINE_AA
+        )
+
+        cv2.putText(
+            out,
+            line,
+            pos,
+            cv2.FONT_HERSHEY_SIMPLEX,
+            scale,
+            (255, 255, 255),
+            thickness,
+            cv2.LINE_AA
+        )
+
+    # --------------------------------------------------------
+    # Save images
+    # --------------------------------------------------------
+
+    args.output.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    for name, img in [
+        ('raw_photo.png', raw),
+        ('peg_overlay.png', out)
+    ]:
+
+        path = args.output / name
+
+        if not cv2.imwrite(str(path), img):
+            raise RuntimeError(
+                f'Failed to save {path}'
+            )
+
+        print('Saved:', path.resolve())
+
+    # --------------------------------------------------------
+    # Display result
+    # --------------------------------------------------------
+
     if not args.no_display:
-        cv2.namedWindow('Peg overlay test',cv2.WINDOW_NORMAL)
-        cv2.imshow('Peg overlay test',out)
+
+        window = 'Calibrated Peg Overlay Test'
+
+        cv2.namedWindow(
+            window,
+            cv2.WINDOW_NORMAL
+        )
+
+        cv2.imshow(window, out)
+
+        print('\nPress any key to close.')
+
         cv2.waitKey(0)
         cv2.destroyAllWindows()
+
 
 if __name__ == '__main__':
     main()
