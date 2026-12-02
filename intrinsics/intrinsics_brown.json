@@ -1,0 +1,41 @@
+{
+  "camera_model": "opencv_pinhole",
+  "distortion_model": "brown",
+  "image_width": 1280,
+  "image_height": 720,
+  "camera_matrix": [
+    [
+      622.0548791592757,
+      0.0,
+      601.4722523891064
+    ],
+    [
+      0.0,
+      623.1226599178625,
+      380.580434698988
+    ],
+    [
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "dist_coeffs": [
+    -0.22504668156191063,
+    -0.027945588091929215,
+    0.00026373777096575467,
+    0.0026527608845589874,
+    0.08763070929382942
+  ],
+  "training_rms_px": 0.6085921505558348,
+  "validation_rms_px": 0.3966403305530548,
+  "rms_reprojection_error_px": 0.5735406856220399,
+  "square_size_mm": 9.525,
+  "checkerboard_pattern": [
+    7,
+    7
+  ],
+  "number_of_images": 26,
+  "number_of_training_images": 21,
+  "number_of_validation_images": 5
+}
