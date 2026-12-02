@@ -14,7 +14,7 @@ from PyQt5.QtGui import QKeySequence
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../..')))
 from update_config import load_config
-from tools.imu_orientation import IMUQuaternionTracker
+from tools.imu_orientation2 import IMUQuaternionTracker
 
 REFERENCE = Rotation.from_matrix([[0, 0, 1], [0, -1, 0], [1, 0, 0]])
 INVERT_QUATERNION = False
