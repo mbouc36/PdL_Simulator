@@ -49,7 +49,10 @@ def capture(folder, index):
         if not cap.isOpened():
             raise RuntimeError("Camera unavailable")
 
-        cap.set(cv.CAP_PROP_FOURCC, cv.VideoWriter_fourcc(*"MJPG"))
+        cap.set(
+            cv.CAP_PROP_FOURCC,
+            cv.VideoWriter_fourcc(*"MJPG")
+        )
         cap.set(cv.CAP_PROP_FRAME_WIDTH, SIZE[0])
         cap.set(cv.CAP_PROP_FRAME_HEIGHT, SIZE[1])
         cap.set(cv.CAP_PROP_FPS, FPS)
@@ -69,7 +72,9 @@ def capture(folder, index):
             view = im.copy()
 
             if found:
-                cv.drawChessboardCorners(view, PATTERN, c, found)
+                cv.drawChessboardCorners(
+                    view, PATTERN, c, found
+                )
 
             cv.putText(
                 view,
@@ -91,10 +96,14 @@ def capture(folder, index):
             if key in (ord("c"), ord("C")):
                 i = 0
 
-                while (folder / f"checkerboard_{i:03d}.png").exists():
+                while (
+                    folder / f"checkerboard_{i:03d}.png"
+                ).exists():
                     i += 1
 
-                filename = folder / f"checkerboard_{i:03d}.png"
+                filename = (
+                    folder / f"checkerboard_{i:03d}.png"
+                )
 
                 if not cv.imwrite(str(filename), im):
                     raise RuntimeError("Save failed")
@@ -113,28 +122,43 @@ def capture(folder, index):
 
 def fit(model, O, I):
 
+    # Fisheye distortion model
     if model == "fisheye":
 
-        return cv.fisheye.calibrate(
-            [
-                o.reshape(1, -1, 3).astype(np.float64)
-                for o in O
-            ],
-            [
-                i.reshape(1, -1, 2).astype(np.float64)
-                for i in I
-            ],
-            SIZE,
-            np.eye(3),
-            np.zeros((4, 1)),
-            flags=(
-                cv.fisheye.CALIB_RECOMPUTE_EXTRINSIC
-                | cv.fisheye.CALIB_CHECK_COND
-                | cv.fisheye.CALIB_FIX_SKEW
-            )
+        object_points = [
+            o.reshape(1, -1, 3).astype(np.float64)
+            for o in O
+        ]
+
+        image_points = [
+            i.reshape(1, -1, 2).astype(np.float64)
+            for i in I
+        ]
+
+        K = np.eye(3, dtype=np.float64)
+        D = np.zeros((4, 1), dtype=np.float64)
+
+        flags = (
+            cv.fisheye.CALIB_RECOMPUTE_EXTRINSICS
+            | cv.fisheye.CALIB_CHECK_COND
+            | cv.fisheye.CALIB_FIX_SKEW
         )
 
-    flags = cv.CALIB_RATIONAL_MODEL if model == "rational" else 0
+        return cv.fisheye.calibrate(
+            object_points,
+            image_points,
+            SIZE,
+            K,
+            D,
+            flags=flags
+        )
+
+    # Rational or standard Brown-Conrady model
+    flags = (
+        cv.CALIB_RATIONAL_MODEL
+        if model == "rational"
+        else 0
+    )
 
     return cv.calibrateCamera(
         O,
@@ -183,13 +207,15 @@ def validate(model, O, I, K, D):
 
         if model == "fisheye":
 
+            # Convert distorted image points into
+            # undistorted normalized camera coordinates
             pts = cv.fisheye.undistortPoints(
                 i.astype(np.float64),
                 K,
                 D
             )
 
-            k = np.eye(3)
+            k = np.eye(3, dtype=np.float64)
             d = None
 
         else:
@@ -197,18 +223,38 @@ def validate(model, O, I, K, D):
             k = K
             d = D
 
-        ok, r, t = cv.solvePnP(o, pts, k, d)
+        # Estimate checkerboard pose
+        ok, r, t = cv.solvePnP(
+            o,
+            pts,
+            k,
+            d
+        )
 
         if not ok:
             raise RuntimeError("Validation pose failed")
 
-        projected = project(model, o, r, t, K, D)
+        # Project physical checkerboard corners
+        # back into the original distorted image
+        projected = project(
+            model,
+            o,
+            r,
+            t,
+            K,
+            D
+        )
 
+        # Calculate squared pixel errors
         e = projected - i.reshape(-1, 2)
 
-        errors.extend(np.sum(e * e, axis=1))
+        errors.extend(
+            np.sum(e * e, axis=1)
+        )
 
-    return float(np.sqrt(np.mean(errors)))
+    return float(
+        np.sqrt(np.mean(errors))
+    )
 
 
 # ============================================================
@@ -221,26 +267,39 @@ def calibrate(folder, square, out):
         raise ValueError("Square size must be positive")
 
     if not folder.is_dir():
-        raise RuntimeError(f"Input folder not found: {folder}")
+        raise RuntimeError(
+            f"Input folder not found: {folder.resolve()}"
+        )
 
     print("\nCAMERA CALIBRATION")
-    print("=" * 50)
+    print("=" * 60)
+
+    print(f"OpenCV version: {cv.__version__}")
     print(f"Resolution: {SIZE[0]} x {SIZE[1]}")
     print(f"Checkerboard pattern: {PATTERN}")
     print(f"Square size: {square} mm")
-    print(f"Input folder: {folder}")
-    print(f"Output folder: {out}")
-    print("=" * 50)
+    print(f"Input folder: {folder.resolve()}")
+    print(f"Output folder: {out.resolve()}")
 
+    print("=" * 60)
+
+    # --------------------------------------------------------
     # Generate physical 3D checkerboard corner coordinates
+    # --------------------------------------------------------
+
     cols, rows = PATTERN
 
-    obj = np.zeros((cols * rows, 3), np.float32)
+    obj = np.zeros(
+        (cols * rows, 3),
+        dtype=np.float32
+    )
 
     obj[:, :2] = (
         np.mgrid[0:cols, 0:rows]
         .T.reshape(-1, 2) * square
     )
+
+    # All checkerboard corners lie on Z = 0
 
     O = []
     I = []
@@ -249,35 +308,50 @@ def calibrate(folder, square, out):
 
     print(f"\nFound {len(images)} images.\n")
 
-    # Detect checkerboard corners in each image
+    # --------------------------------------------------------
+    # Detect checkerboard corners
+    # --------------------------------------------------------
+
     for p in images:
 
         im = cv.imread(str(p))
 
-        if im is None or im.shape[1::-1] != SIZE:
-            print(f"SKIPPED: {p.name} - invalid image or resolution")
+        if im is None:
+            print(f"SKIPPED: {p.name} - unreadable image")
+            continue
+
+        if im.shape[1::-1] != SIZE:
+            print(f"SKIPPED: {p.name} - incorrect resolution")
             continue
 
         found, c = corners(im)
 
         if found:
+
             O.append(obj.copy())
             I.append(c)
 
             print(f"ACCEPTED: {p.name}")
 
         else:
-            print(f"REJECTED: {p.name} - corners not detected")
+
+            print(
+                f"REJECTED: {p.name} - corners not detected"
+            )
 
     print(f"\nValid images: {len(O)} / {len(images)}")
 
     if len(O) < MIN_IMAGES:
+
         raise RuntimeError(
             f"Need at least {MIN_IMAGES} valid images. "
             "30-40 recommended."
         )
 
-    # Reserve approximately 20% of images for validation
+    # --------------------------------------------------------
+    # Split training and validation datasets
+    # --------------------------------------------------------
+
     idx = np.random.default_rng(42).permutation(len(O))
 
     n = max(4, len(O) // 5)
@@ -292,21 +366,24 @@ def calibrate(folder, square, out):
 
     results = []
 
-    # Evaluate each camera distortion model
+    # --------------------------------------------------------
+    # Evaluate all three distortion models
+    # --------------------------------------------------------
+
     for model in ("brown", "rational", "fisheye"):
 
         print(f"\nCalibrating {model} model...")
 
         try:
 
-            # Fit using training images
+            # Training calibration
             rms, K, D, _, _ = fit(
                 model,
                 [O[j] for j in train],
                 [I[j] for j in train]
             )
 
-            # Evaluate using validation images
+            # Validation using unseen checkerboard images
             val = validate(
                 model,
                 [O[j] for j in test],
@@ -316,8 +393,13 @@ def calibrate(folder, square, out):
             )
 
             # Final calibration using all valid images
-            rms_all, K, D, _, _ = fit(model, O, I)
+            rms_all, K, D, _, _ = fit(
+                model,
+                O,
+                I
+            )
 
+            # Verify numerical validity
             if (
                 not np.isfinite(K).all()
                 or not np.isfinite(D).all()
@@ -325,7 +407,18 @@ def calibrate(folder, square, out):
                 or not np.isfinite(rms)
                 or not np.isfinite(rms_all)
             ):
-                raise RuntimeError("Nonfinite calibration result")
+                raise RuntimeError(
+                    "Nonfinite calibration result"
+                )
+
+            if K[0, 0] <= 0 or K[1, 1] <= 0:
+                raise RuntimeError(
+                    "Invalid estimated focal length"
+                )
+
+            # ------------------------------------------------
+            # Save calibration parameters
+            # ------------------------------------------------
 
             data = {
                 "camera_model": (
@@ -333,28 +426,44 @@ def calibrate(folder, square, out):
                     if model == "fisheye"
                     else "opencv_pinhole"
                 ),
+
                 "distortion_model": model,
+
                 "image_width": SIZE[0],
                 "image_height": SIZE[1],
+
                 "camera_matrix": K.tolist(),
                 "dist_coeffs": D.ravel().tolist(),
+
                 "training_rms_px": float(rms),
-                "validation_rms_px": val,
+                "validation_rms_px": float(val),
                 "rms_reprojection_error_px": float(rms_all),
+
                 "square_size_mm": square,
                 "checkerboard_pattern": list(PATTERN),
-                "number_of_images": len(O)
+
+                "number_of_images": len(O),
+                "number_of_training_images": len(train),
+                "number_of_validation_images": len(test)
             }
 
             filename = out / f"intrinsics_{model}.json"
 
-            filename.write_text(json.dumps(data, indent=2))
+            filename.write_text(
+                json.dumps(data, indent=2)
+            )
 
-            results.append((model, rms, val, rms_all))
+            results.append(
+                (model, rms, val, rms_all)
+            )
 
-            print("\n" + "=" * 50)
+            # ------------------------------------------------
+            # Display calibration results
+            # ------------------------------------------------
+
+            print("\n" + "=" * 60)
             print(f"MODEL: {model.upper()}")
-            print("=" * 50)
+            print("=" * 60)
 
             print(f"Training RMS:   {rms:.4f} px")
             print(f"Validation RMS: {val:.4f} px")
@@ -364,23 +473,46 @@ def calibrate(folder, square, out):
             print(K)
 
             print("\nIntrinsic parameters:")
+
             print(f"fx = {K[0, 0]:.4f} px")
             print(f"fy = {K[1, 1]:.4f} px")
             print(f"cx = {K[0, 2]:.4f} px")
             print(f"cy = {K[1, 2]:.4f} px")
 
             print("\nDistortion coefficients:")
-            print(D.ravel())
+
+            if model == "fisheye":
+
+                names = [
+                    "k1", "k2", "k3", "k4"
+                ]
+
+            else:
+
+                names = [
+                    "k1", "k2", "p1", "p2",
+                    "k3", "k4", "k5", "k6",
+                    "s1", "s2", "s3", "s4",
+                    "tau_x", "tau_y"
+                ]
+
+            for name, value in zip(names, D.ravel()):
+                print(f"{name:6s} = {value:.10f}")
 
             print(f"\nSaved: {filename}")
 
-        except (cv.error, RuntimeError) as e:
-            print(f"{model} calibration failed: {e}")
+        except (cv.error, RuntimeError, AttributeError) as e:
 
-    # Compare successful calibration models
-    print("\n" + "=" * 65)
+            print(f"\n{model} calibration failed:")
+            print(e)
+
+    # --------------------------------------------------------
+    # Final model comparison
+    # --------------------------------------------------------
+
+    print("\n" + "=" * 70)
     print("CALIBRATION SUMMARY")
-    print("=" * 65)
+    print("=" * 70)
 
     print(
         f"{'Model':<12}"
@@ -399,12 +531,22 @@ def calibrate(folder, square, out):
         )
 
     if results:
-        best = min(results, key=lambda x: x[2])
+
+        best = min(
+            results,
+            key=lambda x: x[2]
+        )
 
         print(f"\nLowest validation RMS: {best[0]}")
         print(f"Validation error: {best[2]:.4f} px")
 
+        print(
+            "\nCheck the physical plausibility of the "
+            "distortion model before selecting it."
+        )
+
     else:
+
         print("\nNo camera models calibrated successfully.")
 
 
@@ -450,7 +592,16 @@ if __name__ == "__main__":
     a = p.parse_args()
 
     if a.mode == "capture":
-        capture(a.folder, a.camera)
+
+        capture(
+            a.folder,
+            a.camera
+        )
 
     else:
-        calibrate(a.folder, a.square_mm, a.output)
+
+        calibrate(
+            a.folder,
+            a.square_mm,
+            a.output
+        )
