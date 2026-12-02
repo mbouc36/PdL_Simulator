@@ -12,8 +12,20 @@ CAMERA_FORMAT = "MJPG"
 HFOV_DEG = 110.0
 PITCH_DEG = 40.0
 # Optional measured OpenCV intrinsics at the actual capture resolution.
-CAMERA_MATRIX = None
-DIST_COEFFS = None
+#from brown intrinsics 
+CAMERA_MATRIX = np.array([
+    [622.0548791592757, 0.0, 601.4722523891064],
+    [0.0, 623.1226599178625, 380.580434698988],
+    [0.0, 0.0, 1.0]
+], dtype=np.float64)
+
+DIST_COEFFS = np.array([
+    -0.22504668156191063,
+    -0.027945588091929215,
+     0.00026373777096575467,
+     0.0026527608845589874,
+     0.08763070929382942
+], dtype=np.float64)
 LEFT_RCM_FUSION = np.array([-39.413, -52.663, -45.256])
 CAMERA_FUSION = (0., -39.337, -40.776)
 PEGS = {
