@@ -25,7 +25,7 @@ from PyQt5.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
 
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../..'))
 from update_config import load_config
-from tools.imu_orientation import IMUQuaternionTracker
+from tools.imu_orientation2 import IMUQuaternionTracker
 from tools.tof_manager import TOFManager
 
 config = load_config()
@@ -68,20 +68,20 @@ FUSION_HOLES = {
 
 # Alternate board (Fusion coordinates, mm).
 FUSION_HOLES_NEW = {
-    'R1C1': (-36.544, 0.826, -143.317),
-    'R1C7': (37.956, 0.826, -143.317),
-    'R2C5': (17.206, 4.576, -126.317),
-    'R3C2': (-33.294, 9.576, -126.317),
-    'R3C3': (-13.294, 9.576, -126.317),
-    'R4C4': (4.706, 19.576, -126.317),
-    'R4C6': (29.706, 19.576, -126.317),
-    'R5C2': (-33.294, 34.576, -126.317),
-    'R5C3': (-13.294, 34.576, -126.317),
-    'R6C4': (4.706, 49.576, -126.317),
-    'R6C6': (29.706, 49.576, -126.317),
-    'R7C2': (-33.294, 59.576, -126.317),
-    'R7C3': (-13.294, 59.576, -126.317),
-    'R8C5': (17.206, 64.576, -126.317),
+    'R1C1': (-36.941,1.259,-130.275),
+    'R1C7': (30.309,-2.741,-130.275),
+    'R2C5': (17.206, 4.576, -113.766),
+    'R3C2': (-33.294, 9.576, -113.766),
+    'R3C3': (-13.294, 9.576, -113.766),
+    'R4C4': (4.706, 19.576, -113.766),
+    'R4C6': (29.706, 19.576, -113.766),
+    'R5C2': (-33.294, 34.576, -113.766),
+    'R5C3': (-13.294, 34.576, -113.766),
+    'R6C4': (4.706, 49.576, -113.766),
+    'R6C6': (29.706, 49.576, -113.766),
+    'R7C2': (-33.294, 59.576, -113.766),
+    'R7C3': (-13.294, 59.576, -113.766),
+    'R8C5': (17.206, 64.576, -113.766),
 }
 BOARD_OPTIONS = {
     'Original board (6x2)': (FUSION_HOLES, 'R1C1', 'R1C2'),
