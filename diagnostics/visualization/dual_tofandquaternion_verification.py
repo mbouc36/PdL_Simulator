@@ -1,4 +1,4 @@
-"""Dual IMU pegboard quaternion / ToF verification (v1.1: fixed zero-first).
+"""Dual IMU pegboard Euler angle / ToF verification (v1.1: fixed zero-first).
 
 WRF: origin at left RCM; +X forward, +Y left, +Z up.
 Fusion input: +X right, +Y forward, +Z up.
@@ -14,6 +14,7 @@ Changing dropdowns never changes the stored zero orientation.
 import os
 import sys
 import time
+import warnings
 import numpy as np
 import serial
 import pyqtgraph as pg
@@ -31,7 +32,8 @@ from tools.tof_manager import TOFManager
 config = load_config()
 SERIAL_PORT = config['serial_port']
 BAUD_RATE = config['baud_rate']
-COUNT_TILL_SETTLED = 400
+MADGWICK_GAIN = 0.1
+EULER_SEQUENCE = 'xyz'  # Extrinsic X, Y, Z (roll, pitch, yaw)
 QUATERNION_ORDER = 'wxyz'
 INVERT_QUATERNION = False
 MAX_ZERO_SAMPLE_AGE_S = 0.5
@@ -113,17 +115,20 @@ def as_rotation(q):
     return rot.inv() if INVERT_QUATERNION else rot
 
 
-def quat_wxyz(rotation):
-    x, y, z, w = rotation.as_quat()
-    return np.array([w, x, y, z])
+def euler_text(rotation):
+    """Display extrinsic XYZ Euler angles in degrees."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        roll, pitch, yaw = rotation.as_euler(EULER_SEQUENCE, degrees=True)
+    suffix = " (gimbal lock)" if caught else ""
+    return f'[{roll:+.2f}, {pitch:+.2f}, {yaw:+.2f}]{suffix}'
 
 
-def quat_text(rotation):
-    return np.array2string(quat_wxyz(rotation), precision=4, suppress_small=True)
-
-
-def raw_quat_text(q):
-    return np.array2string(np.asarray(q), precision=4, suppress_small=True)
+def raw_euler_text(q):
+    try:
+        return euler_text(as_rotation(q))
+    except (ValueError, TypeError):
+        return 'INVALID'
 
 
 def expected_rotation(rcm, hole, x_sign=1):
@@ -182,16 +187,13 @@ class SerialData(QThread):
             left_tracker = IMUQuaternionTracker('left', use_offset=False)
             right_tracker = IMUQuaternionTracker('right', use_offset=False)
             tof_manager = TOFManager()
-            counter = 0
+            left_tracker.set_gain(MADGWICK_GAIN)
+            right_tracker.set_gain(MADGWICK_GAIN)
             while self.running:
                 try:
                     parts = ser.readline().decode('utf-8').strip().split(',')
                     if len(parts) < 23:
                         continue
-                    counter += 1
-                    if counter == COUNT_TILL_SETTLED:
-                        left_tracker.set_gain(0.2)
-                        right_tracker.set_gain(0.2)
                     arduino_time = parts[0]
                     left_q = left_tracker.get_quaternion([arduino_time] + parts[5:14])
                     right_q = right_tracker.get_quaternion([arduino_time] + parts[14:])
@@ -212,7 +214,7 @@ class SerialData(QThread):
 class VerificationGUI(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Dual IMU — Pegboard Quaternion and ToF Verification')
+        self.setWindowTitle('Dual IMU — Pegboard Euler Angle and ToF Verification')
         self.resize(1450, 1000)
         self.latest = None
         self.zero = None
@@ -225,6 +227,7 @@ class VerificationGUI(QWidget):
         self.board_select.addItems(BOARD_OPTIONS.keys())
         controls.addWidget(QLabel('Board:'), 0, 4)
         controls.addWidget(self.board_select, 0, 5)
+        controls.addWidget(QLabel(f'Gain: {MADGWICK_GAIN:g}'), 1, 4, 1, 2)
         self.left_select = QComboBox()
         self.right_select = QComboBox()
         self.left_select.addItems(HOLES.keys())
@@ -240,7 +243,7 @@ class VerificationGUI(QWidget):
         controls.addWidget(self.zero_button, 1, 0, 1, 4)
         self.instructions = QLabel('FIRST: Put LEFT tip at R1C1 and RIGHT tip at R1C2; align BOTH cylinder tick marks down and press Z. '
                                    'THEN: Move tools and select their verification holes. The zero references stay fixed. '
-                                   'For full quaternion comparison, keep tick marks down at each verification hole.')
+                                   'For full orientation comparison, keep tick marks down at each verification hole.')
         self.instructions.setWordWrap(True)
         controls.addWidget(self.instructions, 2, 0, 1, 4)
         self.left_info = QLabel()
@@ -332,7 +335,7 @@ class VerificationGUI(QWidget):
         self.instructions.setText(
             f'FIRST: Put LEFT tip at {left} and RIGHT tip at {right}; align BOTH cylinder '
             'tick marks down and press Z. THEN: Move tools and select their verification '
-            'holes. The zero references stay fixed. For full quaternion comparison, '
+            'holes. The zero references stay fixed. For full orientation comparison, '
             'keep tick marks down at each verification hole.')
         self.status.setText(
             f'NOT ZEROED — place LEFT at {left} and RIGHT at {right}; tick marks down; '
@@ -413,13 +416,13 @@ class VerificationGUI(QWidget):
             self.draw_tool(expected_item, rcm, exp_rot, exp_tof, offset)
             lines = [f'{side.upper()} — verifying {name} (zero: {LEFT_ZERO_HOLE if side == "left" else RIGHT_ZERO_HOLE})',
                      f'Expected ToF (mm): {exp_tof:.3f}',
-                     f'Expected WRF quaternion [w,x,y,z]: {quat_text(exp_rot)}',
+                     f'Expected WRF R/P/Y (deg): {euler_text(exp_rot)}',
                      f'Expected tip WRF (mm): {np.round(hole, 3)}']
             if self.latest is not None:
                 stamp, left_q, left_tof, right_q, right_tof = self.latest
                 q, tof = (left_q, left_tof) if side == 'left' else (right_q, right_tof)
                 lines += [f'Live ToF (mm): {tof:.3f}  |  error: {tof - exp_tof:+.3f} mm',
-                          f'Raw AHRS quaternion [w,x,y,z]: {raw_quat_text(q)}']
+                          f'Raw AHRS R/P/Y (deg): {raw_euler_text(q)}']
                 if self.zero is not None:
                     try:
                         measured_rot = (self.zero_reference[side] *
@@ -431,16 +434,16 @@ class VerificationGUI(QWidget):
                         measured_geometry = self.draw_tool(measured_item, rcm, measured_rot,
                                                            tof, offset)
                         tip_error = np.linalg.norm(measured_geometry['tip'] - hole)
-                        lines += [f'Measured WRF quaternion [w,x,y,z]: {quat_text(measured_rot)}',
+                        lines += [f'Measured WRF R/P/Y (deg): {euler_text(measured_rot)}',
                                   f'Full orientation error: {angular_error:.2f} deg',
                                   f'Shaft direction error: {shaft_error:.2f} deg',
                                   f'Tip-to-selected-hole error: {tip_error:.2f} mm']
                     except (ValueError, TypeError) as exc:
                         lines.append(f'Measured orientation error: {exc}')
                 else:
-                    lines.append('Measured WRF quaternion: NOT AVAILABLE until fixed-hole Z calibration')
+                    lines.append('Measured WRF Euler angles: NOT AVAILABLE until fixed-hole Z calibration')
             else:
-                lines.append('Waiting for live quaternion and ToF...')
+                lines.append('Waiting for live orientation and ToF...')
             if exp_tof < 0:
                 lines.append('WARNING: expected ToF is negative; check geometry/offsets')
             info.setText('\n'.join(lines))
