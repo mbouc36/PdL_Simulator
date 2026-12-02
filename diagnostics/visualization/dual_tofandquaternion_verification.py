@@ -26,7 +26,7 @@ from PyQt5.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
 
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../..'))
 from update_config import load_config
-from tools.imu_orientation2 import IMUQuaternionTracker
+from tools.imu_orientation2 import IMUQuaternionTracker## imu_orientation2 for 6dof no mag
 from tools.tof_manager import TOFManager
 
 config = load_config()
