@@ -1,4 +1,4 @@
-"""Dual IMU pegboard Euler angle / ToF verification (v1.1: fixed zero-first).
+"""Dual IMU pegboard Euler angle / ToF verification (v1.2: grouped readouts and new-board markers).
 
 WRF: origin at left RCM; +X forward, +Y left, +Z up.
 Fusion input: +X right, +Y forward, +Z up.
@@ -43,6 +43,7 @@ RIGHT_TOF_OFFSET_MM = 36.214
 TOF_TO_MM = 1.0
 LEFT_X_SIGN = 1
 RIGHT_X_SIGN = 1
+NEW_BOARD_MARKER_LENGTH_MM = 15.0
 IMU_AXIS_LENGTH_MM = 22.0
 IMU_FROM_TOF_MM = 0.0  # visualization proxy, not measured IMU position
 LEFT_ZERO_HOLE = 'R1C1'
@@ -122,13 +123,6 @@ def euler_text(rotation):
         roll, pitch, yaw = rotation.as_euler(EULER_SEQUENCE, degrees=True)
     suffix = " (gimbal lock)" if caught else ""
     return f'[{roll:+.2f}, {pitch:+.2f}, {yaw:+.2f}]{suffix}'
-
-
-def raw_euler_text(q):
-    try:
-        return euler_text(as_rotation(q))
-    except (ValueError, TypeError):
-        return 'INVALID'
 
 
 def expected_rotation(rcm, hole, x_sign=1):
@@ -302,6 +296,13 @@ class VerificationGUI(QWidget):
         self.board_points.clear()
         for name, point in HOLES.items():
             self.board_points.extend(self.static_point(point, (0.2, 0.7, 1, 1), 9, name))
+            if self.board_select.currentText() == 'New board (14 holes)':
+                end = point + np.array([0.0, 0.0, -NEW_BOARD_MARKER_LENGTH_MM])
+                marker = gl.GLLinePlotItem(pos=np.vstack((point, end)),
+                                           color=(1, 1, 1, 1), width=2,
+                                           antialias=True)
+                self.view.addItem(marker)
+                self.board_points.append(marker)
 
     def change_board(self, board_name):
         global HOLES, LEFT_ZERO_HOLE, RIGHT_ZERO_HOLE
@@ -415,14 +416,12 @@ class VerificationGUI(QWidget):
             # Drawing expected geometry with the expected ToF places its tip at the hole.
             self.draw_tool(expected_item, rcm, exp_rot, exp_tof, offset)
             lines = [f'{side.upper()} — verifying {name} (zero: {LEFT_ZERO_HOLE if side == "left" else RIGHT_ZERO_HOLE})',
-                     f'Expected ToF (mm): {exp_tof:.3f}',
-                     f'Expected WRF R/P/Y (deg): {euler_text(exp_rot)}',
-                     f'Expected tip WRF (mm): {np.round(hole, 3)}']
+                     f'Expected ToF (mm): {exp_tof:.3f}']
             if self.latest is not None:
                 stamp, left_q, left_tof, right_q, right_tof = self.latest
                 q, tof = (left_q, left_tof) if side == 'left' else (right_q, right_tof)
                 lines += [f'Live ToF (mm): {tof:.3f}  |  error: {tof - exp_tof:+.3f} mm',
-                          f'Raw AHRS R/P/Y (deg): {raw_euler_text(q)}']
+                          f'Expected WRF R/P/Y (deg): {euler_text(exp_rot)}']
                 if self.zero is not None:
                     try:
                         measured_rot = (self.zero_reference[side] *
@@ -434,16 +433,19 @@ class VerificationGUI(QWidget):
                         measured_geometry = self.draw_tool(measured_item, rcm, measured_rot,
                                                            tof, offset)
                         tip_error = np.linalg.norm(measured_geometry['tip'] - hole)
-                        lines += [f'Measured WRF R/P/Y (deg): {euler_text(measured_rot)}',
+                        lines += [f'Live measured WRF R/P/Y (deg): {euler_text(measured_rot)}',
                                   f'Full orientation error: {angular_error:.2f} deg',
                                   f'Shaft direction error: {shaft_error:.2f} deg',
                                   f'Tip-to-selected-hole error: {tip_error:.2f} mm']
                     except (ValueError, TypeError) as exc:
                         lines.append(f'Measured orientation error: {exc}')
                 else:
-                    lines.append('Measured WRF Euler angles: NOT AVAILABLE until fixed-hole Z calibration')
+                    lines.append('Live measured WRF R/P/Y: NOT AVAILABLE until fixed-hole Z calibration')
             else:
-                lines.append('Waiting for live orientation and ToF...')
+                lines += ['Live ToF (mm): waiting for data',
+                          f'Expected WRF R/P/Y (deg): {euler_text(exp_rot)}',
+                          'Live measured WRF R/P/Y: waiting for data']
+            lines.append(f'Expected tip WRF (mm): {np.round(hole, 3)}')
             if exp_tof < 0:
                 lines.append('WARNING: expected ToF is negative; check geometry/offsets')
             info.setText('\n'.join(lines))
