@@ -1,18 +1,13 @@
-"""Guided single-IMU diagnostics. """
+"""Guided single-IMU diagnostics. Compare the three project tracker implementations."""
 import argparse
 import csv
 import json
 import sys
 import time
-import os
-import sys
 from pathlib import Path
 from datetime import datetime, timezone
 from collections import deque
 import numpy as np
-sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../..'))
-from update_config import load_config
-from tools.imu_orientation import IMUQuaternionTracker## imu_orientation2 for 6dof no mag
 from scipy.spatial.transform import Rotation as R
 
 MODES = ('gyro', 'imu6', 'marg9')
@@ -49,7 +44,8 @@ def stats(rows, base, expected=None, gyro_range=125):
         for k,x in enumerate(vec(end)): out[f'{m}_rotvec_{AXES[k]}_deg']=float(x)
         if expected is not None:
             e=angle(expected.inv()*rel); out[f'{m}_nominal_rmse_deg']=float(np.sqrt(np.mean(e**2))); out[f'{m}_nominal_mean_pose_error_deg']=float(angle(expected.inv()*end))
-    out['imu6_marg9_relative_disagreement_deg']=float(angle((base['imu6'].inv()*rows[-1]['imu6']).inv()*(base['marg9'].inv()*rows[-1]['marg9'])))
+    for first, second in [('gyro','imu6'),('gyro','marg9'),('imu6','marg9')]:
+        out[f'{first}_{second}_relative_disagreement_deg']=float(angle((base[first].inv()*rows[-1][first]).inv()*(base[second].inv()*rows[-1][second])))
     return out
 
 def mean_pose(rows): return {m:R.from_quat([r[m].as_quat() for r in rows]).mean() for m in MODES}
@@ -74,12 +70,18 @@ def protocol(test):
 def main():
     ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('--port'); ap.add_argument('--baud',type=int); ap.add_argument('--format',choices=['dual','single10','single9'],default='dual'); ap.add_argument('--gyro-range',type=float,default=125); ap.add_argument('--output',type=Path,default=Path(__file__).parent/'imu_validation_results'); args=ap.parse_args()
     import serial
-    from ahrs.filters import Madgwick
     from PyQt5 import QtCore, QtWidgets
     import pyqtgraph as pg
     import pyqtgraph.opengl as gl
-    sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
+    for parent in Path(__file__).resolve().parents:
+        if (parent / 'tools' / 'imu_orientation.py').is_file():
+            sys.path.insert(0, str(parent))
+            break
+    else:
+        raise ModuleNotFoundError('Cannot locate project root containing tools/imu_orientation.py')
     from tools.imu_orientation import IMUQuaternionTracker
+    from tools.imu_orientation2 import IMUQuaternionTracker6axis
+    from tools.imu_orientation_gyro import IMUQuaternionTrackerGyro
     if args.port is None or args.baud is None:
         from update_config import load_config
         cfg=load_config(); args.port=args.port or cfg['serial_port']; args.baud=args.baud or cfg['baud_rate']
@@ -88,10 +90,22 @@ def main():
         def __init__(self,side,gain): super().__init__(); self.side=side; self.gain=gain
         def run(self):
             try:
-                tr=IMUQuaternionTracker(self.side,use_offset=False)
+                trackers = {
+                    'gyro': IMUQuaternionTrackerGyro(self.side, use_offset=False),
+                    'imu6': IMUQuaternionTracker6axis(self.side, use_offset=False),
+                    'marg9': IMUQuaternionTracker(self.side, use_offset=False),
+                }
+                for mode in ('imu6', 'marg9'):
+                    trackers[mode].set_gain(self.gain)
+                tr = trackers['marg9']
                 coeff={k:np.array([getattr(tr,k)[a] for a in AXES],float) for k in ('accOffset','accScale','gOffset','magOffset','magScale')}
                 if not all(np.isfinite(v).all() for v in coeff.values()) or any(np.any(coeff[k]<=0) for k in ('accScale','magScale')): raise ValueError('Invalid calibration coefficients')
-                filters={m:Madgwick(gain=self.gain) for m in ('imu6','marg9')}; q={m:np.array([1.,0,0,0]) for m in MODES}; prev=None; bad=0; gaps=0
+                for mode, keys in [('gyro', ('gOffset',)), ('imu6', ('accOffset','accScale','gOffset'))]:
+                    for key in keys:
+                        actual = np.array([getattr(trackers[mode], key)[axis] for axis in AXES], float)
+                        if not np.allclose(actual, coeff[key], rtol=0, atol=1e-12):
+                            raise ValueError(f'Calibration mismatch: {mode} {key}')
+                prev=None; bad=0; gaps=0
                 with serial.Serial(args.port,args.baud,timeout=.2) as ser:
                     while not self.isInterruptionRequested():
                         line=ser.readline()
@@ -103,12 +117,19 @@ def main():
                         if old is None: continue
                         dt=stamp-old
                         if not 0<dt<=.5: gaps+=1; continue
-                        a=(raw[:3]-coeff['accOffset'])*coeff['accScale']; g=raw[3:6]-coeff['gOffset']; m=(raw[6:]-coeff['magOffset'])*coeff['magScale']; w=np.radians(g)
-                        if np.linalg.norm(a)<1e-9 or np.linalg.norm(m)<1e-9: bad+=1; continue
-                        # Exact constant-rate increment; scalar-first AHRS state.
-                        rg=R.from_quat(q['gyro'][[1,2,3,0]])*R.from_rotvec(w*dt); q['gyro']=rg.as_quat()[[3,0,1,2]]
-                        q['imu6']=np.asarray(filters['imu6'].updateIMU(q['imu6'],gyr=w,acc=a,dt=dt)); q['marg9']=np.asarray(filters['marg9'].updateMARG(q['marg9'],gyr=w,acc=a,mag=m,dt=dt))
-                        if any(not np.isfinite(x).all() or np.linalg.norm(x)<1e-9 for x in q.values()): raise ValueError('Invalid fusion quaternion')
+                        a=(raw[:3]-coeff['accOffset'])*coeff['accScale']; g=raw[3:6]-coeff['gOffset']; m=(raw[6:]-coeff['magOffset'])*coeff['magScale']
+                        # Use identical raw packets and timestamps; trackers calibrate internally.
+                        # Synchronize previous_time even after a skipped packet or timestamp gap.
+                        packet = [str(stamp*1000)] + [str(float(v)) for v in raw]
+                        q = {}
+                        for mode, tracker in trackers.items():
+                            tracker.previous_time = old*1000
+                            returned = tracker.get_quaternion(packet.copy())
+                            if returned is None:
+                                raise ValueError(f'{mode}: tracker rejected a valid packet')
+                            q[mode] = np.asarray(returned, dtype=float)
+                            if q[mode].shape != (4,) or not np.isfinite(q[mode]).all() or np.linalg.norm(q[mode])<1e-9:
+                                raise ValueError(f'{mode}: invalid fusion quaternion')
                         row=dict(t=now,stamp=stamp,dt=dt,raw=raw,cal=np.r_[a,g,m],bad=bad,gaps=gaps,coeff={k:v.tolist() for k,v in coeff.items()})
                         for mode in MODES: row[mode]=R.from_quat(q[mode][[1,2,3,0]]); row[mode+'_qnorm']=float(np.linalg.norm(q[mode]))
                         self.sample.emit(row)
@@ -143,7 +164,7 @@ def main():
         def receive(self,row):
             self.latest=row; self.history.append(row)
             if self.zero is None:
-                self.zero={m:row[m] for m in MODES}; (self.run_dir/'metadata.json').write_text(json.dumps(dict(side=self.side.currentText(),gain=self.gain.value(),packet_format=args.format,port=args.port,baud=args.baud,gyro_range_dps=args.gyro_range,heading_offset=False,coefficients=row['coeff'],units={'raw':'g, deg/s, uT','cal':'g, deg/s, normalized magnetic field'}),indent=2))
+                self.zero={m:row[m] for m in MODES}; (self.run_dir/'metadata.json').write_text(json.dumps(dict(side=self.side.currentText(),gain=self.gain.value(),packet_format=args.format,port=args.port,baud=args.baud,gyro_range_dps=args.gyro_range,heading_offset=False,tracker_classes={'gyro':'tools.imu_orientation_gyro.IMUQuaternionTrackerGyro','imu6':'tools.imu_orientation2.IMUQuaternionTracker6axis','marg9':'tools.imu_orientation.IMUQuaternionTracker'},coefficients=row['coeff'],units={'raw':'g, deg/s, uT','cal':'g, deg/s, normalized magnetic field'}),indent=2))
             if self.active and self.started<=row['t']<=self.started+self.phases[self.index][2]: self.rows.append(row)
         def set_zero(self):
             if self.latest: self.zero={m:self.latest[m] for m in MODES}
@@ -185,7 +206,7 @@ def main():
                 with summary.open(newline='') as f: existing=list(csv.DictReader(f))
             existing.append(result); keys=list(dict.fromkeys(k for r in existing for k in r)); temp=summary.with_suffix('.tmp')
             with temp.open('w',newline='') as f: w=csv.DictWriter(f,fieldnames=keys); w.writeheader(); w.writerows(existing)
-            temp.replace(summary); self.log.appendPlainText(f'Saved {name}: {len(rows)} samples | 9-axis mean from baseline {result["marg9_mean_from_base_deg"]:.2f} deg | {path.name}')
+            temp.replace(summary); self.log.appendPlainText(f'Saved {name}: {len(rows)} samples | mean from baseline: gyro {result["gyro_mean_from_base_deg"]:.2f} / 6-axis {result["imu6_mean_from_base_deg"]:.2f} / 9-axis {result["marg9_mean_from_base_deg"]:.2f} deg | {path.name}')
             self.index+=1
             if self.index<len(self.phases): self.show_phase()
             else:
