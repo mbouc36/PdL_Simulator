@@ -1,13 +1,18 @@
-"""Guided single-IMU diagnostics. Place beside the existing verification script."""
+"""Guided single-IMU diagnostics. """
 import argparse
 import csv
 import json
 import sys
 import time
+import os
+import sys
 from pathlib import Path
 from datetime import datetime, timezone
 from collections import deque
 import numpy as np
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../..'))
+from update_config import load_config
+from tools.imu_orientation import IMUQuaternionTracker## imu_orientation2 for 6dof no mag
 from scipy.spatial.transform import Rotation as R
 
 MODES = ('gyro', 'imu6', 'marg9')
