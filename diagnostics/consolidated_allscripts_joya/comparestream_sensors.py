@@ -526,6 +526,35 @@ def plot_acceleration_norm(recordings):
     return fig
 
 
+def plot_magnetometers(recordings):
+    fig, axes = plt.subplots(
+        len(recordings), 2, squeeze=False,
+        figsize=(15, 3.5 * len(recordings))
+    )
+
+    for row, (condition, df) in enumerate(recordings.items()):
+        for col, side in enumerate(('left', 'right')):
+            ax = axes[row, col]
+
+            for axis in 'xyz':
+                ax.plot(
+                    df['elapsed_s'],
+                    df[f'{side}_m_{axis}'],
+                    label=axis.upper(),
+                    linewidth=0.8
+                )
+
+            ax.set(
+                title=f'{condition}: {side} magnetometer',
+                xlabel='Time (s)',
+                ylabel='Magnetic field (µT)'
+            )
+            ax.legend(fontsize=8)
+
+    fig.tight_layout()
+    return fig
+
+
 def print_accelerometer_summary(summaries):
 
     summary = pd.DataFrame(summaries.values())
@@ -668,6 +697,13 @@ def main():
 
                     fig_norm.savefig(
                         folder / 'acceleration_norm.png',
+                        dpi=150
+                    )
+
+                    # Magnetometer XYZ plots
+                    fig_mag = plot_magnetometers(recordings)
+                    fig_mag.savefig(
+                        folder / 'magnetometer.png',
                         dpi=150
                     )
 
