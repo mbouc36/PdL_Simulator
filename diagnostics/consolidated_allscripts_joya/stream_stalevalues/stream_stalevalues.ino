@@ -47,8 +47,8 @@ HX711 scale_front, scale_back;
 float calibration_factor = -2150.0;
 
 // IMU
-#define GYRO_CTRL_REGISTER 0b01100100 // 416 Hz, ±500 dps
-#define ACC_CTRL_REGISTER  0b00110000 // 52 Hz, ±2 g
+#define GYRO_CTRL_REGISTER 0b01000100 // 104 Hz, ±500 dps
+#define ACC_CTRL_REGISTER  0b01000000 // 104 Hz, ±2 g
 #define MAG_CTRL_REGISTER  0b01111100 // 80 Hz
 
 // Block Data Update bit in CTRL3_C
@@ -154,6 +154,7 @@ void setup() {
   Serial.begin(115200);
   Serial.println("Starting up");
   Wire.begin();
+  Wire.setClock(400000);
 
   // ==========================
   // Left LSM6 setup
