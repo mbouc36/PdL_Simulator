@@ -18,3 +18,25 @@ RIGHT MAG
   Mean age at print start (ms): 5.446
   Max age at print start (ms): 15.368
 Test complete. Reset board to
+
+while moving tools
+  Fresh rows: 1351
+  Stale rows: 0
+  Startup rows without sample: 0
+  Stale percent (valid rows): 0.00
+  Acquired samples overwritten before print: 0
+  Acquired samples pending at end: 1
+  Mean age at print start (ms): 9.397
+  Max age at print start (ms): 19.308
+RIGHT MAG
+  Acquisition events: 1352
+  Acquisition Hz: 45.05
+  Fresh rows: 1351
+  Stale rows: 0
+  Startup rows without sample: 0
+  Stale percent (valid rows): 0.00
+  Acquired samples overwritten before print: 0
+  Acquired samples pending at end: 1
+  Mean age at print start (ms): 5.474
+  Max age at print start (ms): 15.372
+Test complete. Reset board to repeat.
