@@ -1,0 +1,20 @@
+  Fresh rows: 1369
+  Stale rows: 0
+  Startup rows without sample: 0
+  Stale percent (valid rows): 0.00
+  Acquired samples overwritten before print: 0
+  Acquired samples pending at end: 1
+  Mean age at print start (ms): 9.372
+  Max age at print start (ms): 19.324
+RIGHT MAG
+  Acquisition events: 1370
+  Acquisition Hz: 45.67
+  Fresh rows: 1369
+  Stale rows: 0
+  Startup rows without sample: 0
+  Stale percent (valid rows): 0.00
+  Acquired samples overwritten before print: 0
+  Acquired samples pending at end: 1
+  Mean age at print start (ms): 5.446
+  Max age at print start (ms): 15.368
+Test complete. Reset board to
