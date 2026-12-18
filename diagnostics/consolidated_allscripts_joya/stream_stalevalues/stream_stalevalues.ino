@@ -376,63 +376,63 @@ void loop() {
     Serial.print(", ");
 
     // Left accelerometer
-    Serial.print(latest_snapshot.left_imu.a.x);
+    Serial.print(latest_snapshot.left_imu.a.x,4);
     Serial.print(", ");
 
-    Serial.print(latest_snapshot.left_imu.a.y);
+    Serial.print(latest_snapshot.left_imu.a.y,4);
     Serial.print(", ");
 
-    Serial.print(latest_snapshot.left_imu.a.z);
+    Serial.print(latest_snapshot.left_imu.a.z,4);
     Serial.print(", ");
 
     // Left gyroscope
-    Serial.print(latest_snapshot.left_imu.g.x);
+    Serial.print(latest_snapshot.left_imu.g.x,3);
     Serial.print(", ");
 
-    Serial.print(latest_snapshot.left_imu.g.y);
+    Serial.print(latest_snapshot.left_imu.g.y,3);
     Serial.print(", ");
 
-    Serial.print(latest_snapshot.left_imu.g.z);
+    Serial.print(latest_snapshot.left_imu.g.z,3);
     Serial.print(", ");
 
     // Left magnetometer
-    Serial.print(latest_snapshot.left_imu.m.x);
+    Serial.print(latest_snapshot.left_imu.m.x,3);
     Serial.print(", ");
 
-    Serial.print(latest_snapshot.left_imu.m.y);
+    Serial.print(latest_snapshot.left_imu.m.y,3);
     Serial.print(", ");
 
-    Serial.print(latest_snapshot.left_imu.m.z);
+    Serial.print(latest_snapshot.left_imu.m.z,3);
     Serial.print(", ");
 
     // Right accelerometer
-    Serial.print(latest_snapshot.right_imu.a.x);
+    Serial.print(latest_snapshot.right_imu.a.x,4);
     Serial.print(", ");
 
-    Serial.print(latest_snapshot.right_imu.a.y);
+    Serial.print(latest_snapshot.right_imu.a.y,4);
     Serial.print(", ");
 
-    Serial.print(latest_snapshot.right_imu.a.z);
+    Serial.print(latest_snapshot.right_imu.a.z,4);
     Serial.print(", ");
 
     // Right gyroscope
-    Serial.print(latest_snapshot.right_imu.g.x);
+    Serial.print(latest_snapshot.right_imu.g.x,3);
     Serial.print(", ");
 
-    Serial.print(latest_snapshot.right_imu.g.y);
+    Serial.print(latest_snapshot.right_imu.g.y,3);
     Serial.print(", ");
 
-    Serial.print(latest_snapshot.right_imu.g.z);
+    Serial.print(latest_snapshot.right_imu.g.z,3);
     Serial.print(", ");
 
     // Right magnetometer
-    Serial.print(latest_snapshot.right_imu.m.x);
+    Serial.print(latest_snapshot.right_imu.m.x,3);
     Serial.print(", ");
 
-    Serial.print(latest_snapshot.right_imu.m.y);
+    Serial.print(latest_snapshot.right_imu.m.y,3);
     Serial.print(", ");
 
-    Serial.print(latest_snapshot.right_imu.m.z);
+    Serial.print(latest_snapshot.right_imu.m.z,3);
     Serial.println("");
   }
 
