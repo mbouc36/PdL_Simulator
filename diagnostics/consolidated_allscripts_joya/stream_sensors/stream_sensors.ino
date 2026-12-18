@@ -47,11 +47,11 @@ HX711 scale_front, scale_back;
 float calibration_factor = -2150.0;
 
 // IMU
-#define GYRO_CTRL_REGISTER 0b01100100 // 416 Hz, ±500 dps
-#define ACC_CTRL_REGISTER  0b00110000 // 52 Hz, ±2 g
+#define GYRO_CTRL_REGISTER 0b01000100 // 104 Hz, ±500 dps
+#define ACC_CTRL_REGISTER  0b01000000 // 104 Hz, ±2 g
 #define MAG_CTRL_REGISTER  0b01111100 // 80 Hz
 
-// Block Data Update bit in CTRL3_C
+// Block Data Update bit in LSM6 CTRL3_C and LIS3MDL CTRL_REG5
 #define BDU_MASK 0x40
 
 LSM6 imu6_left, imu6_right;
@@ -88,6 +88,7 @@ void setup() {
   Serial.begin(115200);
   Serial.println("Starting up");
   Wire.begin();
+  Wire.setClock(400000);
 
   // ==========================
   // Left LSM6 setup
@@ -133,6 +134,12 @@ void setup() {
 
   imu_mag_left.enableDefault();
 
+  // Enable magnetometer Block Data Update (CTRL_REG5 bit 6)
+  imu_mag_left.writeReg(
+    LIS3MDL::CTRL_REG5,
+    imu_mag_left.readReg(LIS3MDL::CTRL_REG5) | BDU_MASK
+  );
+
   imu6_left.writeReg(
     LSM6::CTRL2_G,
     GYRO_CTRL_REGISTER
@@ -161,6 +168,12 @@ void setup() {
   }
 
   imu_mag_right.enableDefault();
+
+  // Enable magnetometer Block Data Update (CTRL_REG5 bit 6)
+  imu_mag_right.writeReg(
+    LIS3MDL::CTRL_REG5,
+    imu_mag_right.readReg(LIS3MDL::CTRL_REG5) | BDU_MASK
+  );
 
   imu6_right.writeReg(
     LSM6::CTRL2_G,
@@ -294,13 +307,13 @@ void loop() {
     Serial.print(", ");
 
     // Left accelerometer
-    Serial.print(latest_snapshot.left_imu.a.x);
+    Serial.print(latest_snapshot.left_imu.a.x, 4);
     Serial.print(", ");
 
-    Serial.print(latest_snapshot.left_imu.a.y);
+    Serial.print(latest_snapshot.left_imu.a.y, 4);
     Serial.print(", ");
 
-    Serial.print(latest_snapshot.left_imu.a.z);
+    Serial.print(latest_snapshot.left_imu.a.z, 4);
     Serial.print(", ");
 
     // Left gyroscope
@@ -324,13 +337,13 @@ void loop() {
     Serial.print(", ");
 
     // Right accelerometer
-    Serial.print(latest_snapshot.right_imu.a.x);
+    Serial.print(latest_snapshot.right_imu.a.x, 4);
     Serial.print(", ");
 
-    Serial.print(latest_snapshot.right_imu.a.y);
+    Serial.print(latest_snapshot.right_imu.a.y, 4);
     Serial.print(", ");
 
-    Serial.print(latest_snapshot.right_imu.a.z);
+    Serial.print(latest_snapshot.right_imu.a.z, 4);
     Serial.print(", ");
 
     // Right gyroscope
